@@ -98,7 +98,7 @@ TestCase {
         keyClick(Qt.Key_Minus, Qt.ControlModifier);
         compare(Theme.scale, 1.25);
         keyClick(Qt.Key_0, Qt.ControlModifier);
-        compare(Theme.scale, AppController.defaultUiScale(Theme.scaleSteps));
+        compare(Theme.scale, AppController.defaultUiScale);
         // Reset is the default size (the system's), not a pick of 100 %
         // (IDIOT-SHELL-14).
         compare(storedScale(), undefined);
@@ -117,7 +117,7 @@ TestCase {
         keyClick(Qt.Key_Minus, Qt.ControlModifier | Qt.KeypadModifier);
         compare(Theme.scale, 1.25, "numpad Ctrl+-");
         keyClick(Qt.Key_0, Qt.ControlModifier | Qt.KeypadModifier);
-        compare(Theme.scale, AppController.defaultUiScale(Theme.scaleSteps), "numpad Ctrl+0");
+        compare(Theme.scale, AppController.defaultUiScale, "numpad Ctrl+0");
     }
 
     function test_between_steps_snaps_that_way() {
@@ -162,7 +162,7 @@ TestCase {
         tryCompare(seg, "value", "150");
         compare(storedScale(), 1.5);
         keyClick(Qt.Key_0, Qt.ControlModifier);
-        tryCompare(seg, "value", String(Math.round(AppController.defaultUiScale(Theme.scaleSteps) * 100)));
+        tryCompare(seg, "value", String(Math.round(AppController.defaultUiScale * 100)));
     }
 
     function test_live_in_a_text_field() {
@@ -177,7 +177,7 @@ TestCase {
         compare(Theme.scale, 1.1);
         compare(search.text, "", "the key did not type into the field");
         keyClick(Qt.Key_0, Qt.ControlModifier);
-        compare(Theme.scale, AppController.defaultUiScale(Theme.scaleSteps));
+        compare(Theme.scale, AppController.defaultUiScale);
     }
 
     function test_not_while_recording_a_key() {
@@ -236,7 +236,7 @@ TestCase {
         tc.win.runCommand("zoom.in");
         compare(Theme.scale, 1.1);
         tc.win.runCommand("zoom.reset");
-        compare(Theme.scale, AppController.defaultUiScale(Theme.scaleSteps));
+        compare(Theme.scale, AppController.defaultUiScale);
     }
 
     // SHELL-3: unset, the first Ctrl+= steps from the scale on screen — it
@@ -244,7 +244,7 @@ TestCase {
     function test_unset_steps_from_the_default() {
         tc.win.runCommand("zoom.reset");
         const def = Theme.scale;
-        compare(def, AppController.defaultUiScale(Theme.scaleSteps));
+        compare(def, AppController.defaultUiScale);
         keyClick(Qt.Key_Equal, Qt.ControlModifier);
         verify(Theme.scale > def, "the first Ctrl+= did nothing");
         tc.win.runCommand("zoom.reset");

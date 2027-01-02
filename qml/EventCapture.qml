@@ -47,7 +47,9 @@ Popup {
     }
     Timer { id: draftTimer; interval: 500; onTriggered: root._keepDraft() }
     onAboutToHide: {
-        datePicker.close();
+        const picker = datePickerHost.item as DatePickerPopup;
+        if (picker && picker.visible) picker.close();
+        datePickerHost.active = false;
         root._keepDraft();
     }
     Connections {
@@ -206,24 +208,30 @@ Popup {
         if (!root.opened || input.inputMethodComposing) return;
         const r = root.parsed;
         if (r.fromLine) { root._editWords(r.timeWords); return; }
-        datePicker.openAt(new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate(), 0, Math.round(r.start * 60)), null, true);
+        datePickerHost.active = true;
+        const picker = datePickerHost.item as DatePickerPopup;
+        picker.openAt(new Date(r.date.getFullYear(), r.date.getMonth(), r.date.getDate(), 0, Math.round(r.start * 60)), null, true);
     }
-    DatePickerPopup {
-        id: datePicker
-        objectName: "event-capture-picker"
-        parent: Overlay.overlay
-        anchors.centerIn: Overlay.overlay
-        allowTyping: true
-        withTimes: true
-        requireTime: true
-        onPickedAt: (value, timed) => {
-            if (!timed || !root.opened || root._owner !== AppController.activeProfileId || root.parsed.fromLine) return;
-            const start = root._hours(value);
-            root.slot = {date: Resched.dayOf(value), start: start, end: start + root.slot.end - root.slot.start};
-            root._error = "";
-            if (input.text.trim()) draftTimer.restart();
+    Loader {
+        id: datePickerHost
+        active: false
+        visible: false
+        sourceComponent: DatePickerPopup {
+            objectName: "event-capture-picker"
+            parent: input.Overlay.overlay
+            anchors.centerIn: parent
+            allowTyping: true
+            withTimes: true
+            requireTime: true
+            onPickedAt: (value, timed) => {
+                if (!timed || !root.opened || root._owner !== AppController.activeProfileId || root.parsed.fromLine) return;
+                const start = root._hours(value);
+                root.slot = {date: Resched.dayOf(value), start: start, end: start + root.slot.end - root.slot.start};
+                root._error = "";
+                if (input.text.trim()) draftTimer.restart();
+            }
+            onClosed: if (root.opened) input.forceActiveFocus(Qt.TabFocusReason)
         }
-        onClosed: if (root.opened) input.forceActiveFocus(Qt.TabFocusReason)
     }
     function markWords(raw, ws0) {
         const low = String(raw || "").toLowerCase();

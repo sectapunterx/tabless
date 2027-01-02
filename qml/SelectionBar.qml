@@ -12,7 +12,8 @@ Rectangle {
     objectName: "selection-bar"
     property int foldedCount: 0
     signal revealSelected()
-    readonly property real room: Math.max(0, (parent && parent.width > 0 ? parent.width : Theme.px(1200)) - 2 * Theme.spSm)
+    property real availableWidth: parent && parent.width > 0 ? parent.width : Theme.px(1200)
+    readonly property real room: Math.max(0, bar.availableWidth - 2 * Theme.spSm)
     // Measure the actual translations and bindings. An unusually long
     // rebound shortcut must never push the clear button off the window.
     function needed(level, keys, estimate) {

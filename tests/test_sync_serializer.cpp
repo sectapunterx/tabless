@@ -4,10 +4,12 @@
 #include <QColor>
 #include <QDate>
 #include <QDateTime>
+#include <QJsonDocument>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <utility>
 
 using heap::sync::SyncSerializer;
 
@@ -106,6 +108,36 @@ TEST(SyncSerializer, SerializeIsIdempotent) {
   ASSERT_TRUE(back.has_value());
   const QByteArray twice = SyncSerializer::serializeProfile(*back);
   EXPECT_EQ(once, twice);
+}
+
+TEST(SyncSerializer, MergeObjectsMatchTheWireFormatAndValidation) {
+  Profile p = makeProfile();
+  p.tasks[0].dueAt = QDateTime::fromString(QStringLiteral("2026-10-25T02:15:12.123+02:00"), Qt::ISODateWithMs);
+  p.tasks[0].extra.insert("unknown", QJsonArray{QJsonValue(QJsonValue::Null), QStringLiteral("ключ"), 1.25});
+  p.extra.insert("future", QJsonObject{{"enabled", false}});
+  const auto object = SyncSerializer::profileToJson(p);
+  const auto bytes = SyncSerializer::serializeProfile(p);
+  EXPECT_EQ(object, QJsonDocument::fromJson(bytes).object());
+  QJsonArray tasks;
+  for(const auto& task : std::as_const(p.tasks)) {
+    tasks.append(SyncSerializer::taskToJson(task));
+  }
+  EXPECT_EQ(object.value("tasks").toArray(), SyncSerializer::sortedById(tasks));
+  const auto direct = SyncSerializer::profileFromJson(object);
+  const auto parsed = SyncSerializer::deserializeProfile(bytes);
+  if(!direct || !parsed) {
+    FAIL() << "both the JSON object and its wire representation must decode";
+  }
+  EXPECT_EQ(SyncSerializer::serializeProfile(*direct), SyncSerializer::serializeProfile(*parsed));
+  EXPECT_EQ(direct->tasks.constLast().extra.value("unknown"), p.tasks.constFirst().extra.value("unknown"));
+
+  auto invalid = object;
+  invalid.remove("statuses");
+  EXPECT_FALSE(SyncSerializer::profileFromJson(invalid));
+  invalid = object;
+  tasks.append(tasks.at(0));
+  invalid.insert("tasks", tasks);
+  EXPECT_FALSE(SyncSerializer::profileFromJson(invalid));
 }
 
 // ─── Stable ordering: byte output must not depend on vector order ───

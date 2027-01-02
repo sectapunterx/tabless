@@ -610,17 +610,21 @@ TestCase {
         const grid = createTemporaryQmlObject('import TodoCpp; WeekView { width: 550; height: 370; chrome: false; zoom: "day" }', host);
         tryVerify(() => grid.days.length && grid.days[0].tasks.length === 7);
         const more = findChild(grid, "week-due-more-0");
-        const menu = findChild(grid, "week-more-menu");
-        verify(more && menu);
+        verify(!!more);
+        verify(!findChild(grid, "week-more-menu"));
         tryVerify(() => more.visible && more.width > 0);
         const pos = more.mapToItem(grid, more.width, more.height);
         verify(pos.x <= grid.width + 1 && pos.y < grid.height);
         mouseClick(more);
+        const menu = findChild(grid, "week-more-menu");
+        verify(!!menu);
         tryCompare(menu, "opened", true);
         compare(menu.rows.length, 7 - grid.visibleChipCount);
         compare(menu.rows[0].id, grid.days[0].tasks[grid.visibleChipCount].id);
         keyClick(Qt.Key_Escape);
         tryCompare(menu, "visible", false);
+        tryCompare(grid, "cardMenuOpen", false);
+        compare(menu.rows.length, 0);
     }
 
     function test_month_reminder_has_own_cursor_and_does_not_move_the_plan() {

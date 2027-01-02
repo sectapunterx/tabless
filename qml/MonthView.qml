@@ -79,7 +79,7 @@ Item {
         // Any column of the Done kind, not only "done" (IDIOT-CAL-4).
         if (AppController.statusCategory(t.status) === "done") return false;
         // Clauses filter structurally, leftover words stay a substring test.
-        if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + AppController.today, t)) return false;
+        if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + root.filterDay, t)) return false;
         let any = false;
         for (const k in root.prioritiesFilter) if (root.prioritiesFilter[k]) { any = true; break; }
         if (any && !root.prioritiesFilter[t.priority]) return false;
@@ -108,7 +108,8 @@ Item {
 
     // Anchor month + visible range. Declarative: recompute on selectedDate /
     // mode / weeksCount / Theme.weekStart changes.
-    readonly property date anchorDate: AppController.selectedDate
+    property date anchorDate: AppController.selectedDate
+    property date filterDay: AppController.today
     // As many weeks as the month touches: five for October 2026 (DG-050),
     // never trailing a week of next month's days.
     readonly property int rows: {
@@ -118,11 +119,10 @@ Item {
         const len = new Date(anchorDate.getFullYear(), anchorDate.getMonth() + 1, 0).getDate();
         return Math.ceil((lead + len) / 7);
     }
-    readonly property date gridStart: {
-        if (mode === "month")
-            return startOfWeek(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
-        return startOfWeek(anchorDate);
-    }
+    // As in WeekView, moving within the displayed range only moves the cursor.
+    readonly property real _gridStartMs: startOfWeek(mode === "month"
+        ? new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1) : anchorDate).getTime()
+    readonly property date gridStart: new Date(root._gridStartMs)
     readonly property int anchorMonth: anchorDate.getMonth()
 
     function buildCells() {
@@ -368,11 +368,11 @@ Item {
     property bool cursorVisible: false
     property string cursorKey: ""
     property int _cursorIdx: 0
-    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.visible || eventMenu.lengthsMenu.visible
+    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.showing
     readonly property int _selCell: {
         const c = root.cells;
         for (let i = 0; i < c.length; i++)
-            if (root.isSameDay(c[i].date, AppController.selectedDate)) return i;
+            if (root.isSameDay(c[i].date, root.anchorDate)) return i;
         return -1;
     }
     function taskKey(t) {
@@ -516,8 +516,8 @@ Item {
             if (scopeAsk.visible) scopeAsk.close();
             eventTick.bump();
         }
-        function onSelectedDateChanged() { if (root.cursorVisible) Qt.callLater(root._reconcile); }
     }
+    onAnchorDateChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     function _actionCardId() {
         const it = root._cursorItem();
         if (it) return it.kind === "task" ? it.id : "";
@@ -779,8 +779,8 @@ Item {
                     // their row) can still read the cell.
                     readonly property var cell: root.cells[dayCell.index] || root._noCell
                     readonly property bool _inMonth: root.mode !== "month" || dayCell.cell.date.getMonth() === root.anchorMonth
-                    readonly property bool _today: root.isSameDay(dayCell.cell.date, AppController.today)
-                    readonly property bool _sel: root.isSameDay(dayCell.cell.date, AppController.selectedDate)
+                    readonly property bool _today: root.isSameDay(dayCell.cell.date, root.filterDay)
+                    readonly property bool _sel: root.isSameDay(dayCell.cell.date, root.anchorDate)
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.preferredWidth: 1

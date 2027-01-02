@@ -4,9 +4,11 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -59,11 +61,15 @@ double parseTextScale(const QString& raw) {
   return std::isfinite(v) && v > 0 ? v : 0;
 }
 
-double systemTextScale() {
+double systemTextScale(QObject* context, std::function<void(double)> onUpdate) {
   const double forced = parseTextScale(qEnvironmentVariable("HEAP_TEXT_SCALE"));
   if(forced > 0) {
     return std::max(1.0, forced);
   }
+#ifndef Q_OS_LINUX
+  Q_UNUSED(context)
+  Q_UNUSED(onUpdate)
+#endif
   double factor = 1.0;
 #if defined(Q_OS_WIN)
   DWORD value = 0;
@@ -73,16 +79,27 @@ double systemTextScale() {
     factor = value / 100.0;
   }
 #elif defined(Q_OS_LINUX)
-  // GNOME and the desktops built on its settings. Asked only while heap has
-  // no scale of the user's own, once a launch; no gsettings is just 1.0.
-  QProcess gsettings;
-  gsettings.start(QStringLiteral("gsettings"),
+  // A slow desktop bus must not stall QML construction or the first zoom reset.
+  if(context && onUpdate) {
+    auto* reader = new QProcess(context);
+    reader->setStandardErrorFile(QProcess::nullDevice());
+    QObject::connect(reader, &QProcess::errorOccurred, reader, [reader](QProcess::ProcessError error) {
+      if(error == QProcess::FailedToStart) {
+        reader->deleteLater();
+      }
+    });
+    QObject::connect(reader, &QProcess::finished, context, [reader, update = std::move(onUpdate)](int code, QProcess::ExitStatus status) {
+      reader->deleteLater();
+      if(status == QProcess::NormalExit && code == 0) {
+        const double v = parseTextScale(QString::fromUtf8(reader->readAllStandardOutput()));
+        if(v > 1.0) {
+          update(v);
+        }
+      }
+    });
+    QTimer::singleShot(500, reader, &QProcess::kill);
+    reader->start(QStringLiteral("gsettings"),
                   {QStringLiteral("get"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("text-scaling-factor")});
-  if(gsettings.waitForFinished(500) && gsettings.exitStatus() == QProcess::NormalExit && gsettings.exitCode() == 0) {
-    const double v = parseTextScale(QString::fromUtf8(gsettings.readAllStandardOutput()));
-    if(v > 0) {
-      factor = v;
-    }
   }
 #endif
   return std::isfinite(factor) ? std::max(1.0, factor) : 1.0;

@@ -22,11 +22,12 @@ Item {
 
     required property QQC.TextArea editor
     required property MarkdownEditorController controller
+    // The owner and document (or load generation), independent of typing.
+    required property string documentKey
     // Optional enclosing Flickable: when given, decorations are windowed to
     // the visible viewport (+ overscan) rather than built for the whole note.
     property Flickable flickable: null
-    // A block editor positions its TextArea above the list, so its y
-    // already includes the scroll offset.
+    // A task can contain several editors inside the same scrolling document.
     property Item viewport: flickable
     property bool rich: true
     // Read-only text (the tracker's): all of it drawn, boxes not clickable.
@@ -61,6 +62,20 @@ Item {
     readonly property alias highlighter: hl
     // The control performs the native edit. Its syntax highlighter only
     // steps over line spacing or indent changes made between user edits.
+    function pasteLines(text: string, selectInserted: bool): bool {
+        if (!text || root.readOnly || root.editor.readOnly || root.editor.inputMethodComposing) return false;
+        // Keep the native single-line undo boundary. In a multiline paste,
+        // insert plain text with the paragraph's existing leading and margins.
+        // A clipboard fragment otherwise lays out all lines at the wrong height first.
+        if (!selectInserted && !text.includes("\n") && !text.includes("\r")) return false;
+        const start = root.editor.selectionStart;
+        root.controller.replaceRange(start, root.editor.selectionEnd, text);
+        if (selectInserted) root.editor.select(start, root.editor.cursorPosition);
+        return true;
+    }
+    function pastePlainLines(): bool {
+        return root.pasteLines(AppController.clipboardPlainText(), false);
+    }
     function textHistory(redo: bool): bool {
         if (root.readOnly || root.editor.readOnly || root.editor.inputMethodComposing) return false;
         if (redo) {
@@ -89,7 +104,15 @@ Item {
     readonly property int _band: 384
     readonly property int _overscan: 128
     readonly property bool _windowed: root.viewport !== null && root.viewport.height > 0
-    readonly property real _rawTop: root._windowed ? Math.max(0, (root.flickable ? root.flickable.contentY : 0) - root.editor.y) : 0
+    readonly property real _rawTop: {
+        if (!root._windowed) return 0;
+        // Track the whole path, including the content item's negative y.
+        // Expanding a checklist above the editor also changes the visible lines.
+        let top = 0;
+        for (let item = root.editor; item && item !== root.viewport; item = item.parent)
+            top += item.y;
+        return Math.max(0, -top);
+    }
     readonly property real _winTop: Math.max(0, Math.floor((root._rawTop - root._overscan) / root._band) * root._band)
     readonly property real _winHeight: root._windowed ? root.viewport.height + root._band + 2 * root._overscan : 0
     // contentsChange fires before Qt has laid out a paste. Hit-testing from
@@ -97,8 +120,12 @@ Item {
     // text, layout and scrollbar changes before querying the final viewport.
     property var decorations: []
     function _refreshDecorations() {
-        root.decorations = root.rich ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];
+        // A zero height asks the highlighter for the entire document. Only
+        // editors without a viewport need that, never a pane awaiting layout.
+        root.decorations = root.rich && (!root.viewport || root._windowed)
+                         ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];
     }
+    onViewportChanged: Qt.callLater(root._refreshDecorations)
     on_WinTopChanged: Qt.callLater(root._refreshDecorations)
     on_WinHeightChanged: Qt.callLater(root._refreshDecorations)
     onFindMatchesChanged: Qt.callLater(root._refreshDecorations)
@@ -139,13 +166,54 @@ Item {
     // never enlarged; a very tall one stops at figureMax. The size is the
     // file's, as the drawn Image reports it; until then the stand-in box.
     readonly property int figureMax: Theme.px(640)
+    // Measurements above the viewport set the margins below them. Never
+    // evict those while scrolling. Beyond the budget, the remaining images
+    // keep their standard boxes and Image.PreserveAspectFit.
+    readonly property int _figureLimit: 1024
+    readonly property int _figureBudget: 256 * 1024
+    property int _figureCount: 0
+    property int _figureBytes: 0
     property var _figureNatural: ({})
+    property var _figureUpdates: null
+    onDocumentKeyChanged: {
+        // Even with the same URL, a different document needs its own Ready
+        // notification. Drop the old delegates, including pending loads.
+        for (const d of root.decorations || []) {
+            if (!d || d.kind !== "image") continue;
+            root.decorations = [];
+            Qt.callLater(root._refreshDecorations);
+            break;
+        }
+        if (root._figureCount) {
+            root._figureCount = 0;
+            root._figureBytes = 0;
+            root._figureUpdates = null;
+            root._figureNatural = ({});
+        }
+    }
     function _figureSeen(src: string, w: real, h: real) {
-        const had = root._figureNatural[src];
+        if (!src || !(w > 0 && h > 0) || !isFinite(w) || !isFinite(h)) return;
+        const had = (root._figureUpdates || root._figureNatural)[src];
         if (had && had.w === w && had.h === h) return;
-        const next = Object.assign({}, root._figureNatural);
-        next[src] = { w: w, h: h };
-        root._figureNatural = next;
+        if (!had) {
+            const cost = 128 + 2 * src.length; // key and estimated record cost
+            if (root._figureCount >= root._figureLimit || root._figureBytes + cost > root._figureBudget) return;
+            root._figureCount++;
+            root._figureBytes += cost;
+        }
+        // Several images often finish together. Publish one metrics change
+        // for the batch, since each one triggers a full rehighlight.
+        if (!root._figureUpdates) {
+            root._figureUpdates = Object.assign({}, root._figureNatural);
+            Qt.callLater(root._publishFigures);
+        }
+        root._figureUpdates[src] = { w: w, h: h };
+    }
+    function _publishFigures() {
+        if (!root._figureUpdates) return;
+        const batch = root._figureUpdates;
+        root._figureUpdates = null;
+        root._figureNatural = batch;
     }
     readonly property var _figures: {
         const column = Math.max(0, root.editor.width - root.proseRight);
@@ -325,7 +393,7 @@ Item {
         root.editor.cursorPosition = at;
     }
 
-    LinkConfirmDialog { id: linkConfirm }
+    LinkConfirmHost { id: linkConfirm }
     // Holds the "open this file?" dialog for attachment links.
     AttachmentChips { id: attOpener; visible: false; model: []; removable: false }
 

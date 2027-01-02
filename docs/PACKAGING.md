@@ -8,8 +8,8 @@ For a local development build, see [Building Tabless](BUILDING.md).
 The [Release workflow](../.github/workflows/release.yml) reads the project
 version from [CMakeLists.txt](../CMakeLists.txt). For a stable release, land
 the version change and any highlights in `docs/releases/vX.Y.Z.md` on
-`master`. Tag the reviewed commit with the matching `vX.Y.Z`. For 0.14.4
-the tag is `v0.14.4` and the [notes](releases/v0.14.4.md) come from that
+`master`. Tag the reviewed commit with the matching `vX.Y.Z`. For 0.14.5
+the tag is `v0.14.5` and the [notes](releases/v0.14.5.md) come from that
 revision. The `meta` job rejects a tag whose numeric core differs from CMake.
 
 | Trigger | Result |

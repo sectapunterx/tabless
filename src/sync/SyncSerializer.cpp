@@ -210,17 +210,31 @@ CalEvent SyncSerializer::eventFromJson(const QJsonObject& o) {
 }
 
 QByteArray SyncSerializer::serializeProfile(const Profile& p) {
+  return QJsonDocument(profileToJson(p)).toJson(QJsonDocument::Indented);
+}
+
+QJsonObject SyncSerializer::profileToJson(const Profile& p) {
   // Start with the live profile contract. The previous projection only stored
   // the active editor text and could silently replace a whole notebook with it.
   Profile content = p;
   content.tasks.clear();
   QJsonObject root = state::profileToJson(content);
   root["syncFormat"] = 2;
-  QJsonArray tasks;
+  // Sort references before building the JSON array. Sorting the JSON objects
+  // looked up and decoded both ids on every comparison.
+  QVector<const Task*> ordered;
+  ordered.reserve(p.tasks.size());
   for(const Task& t : p.tasks) {
-    tasks.append(taskToJson(t));
+    ordered.append(&t);
   }
-  root["tasks"] = sortedById(tasks);
+  std::stable_sort(ordered.begin(), ordered.end(), [](const Task* a, const Task* b) {
+    return a->id < b->id;
+  });
+  QJsonArray tasks;
+  for(const Task* task : std::as_const(ordered)) {
+    tasks.append(taskToJson(*task));
+  }
+  root["tasks"] = tasks;
   root["people"] = sortedById(root["people"].toArray());
   // Order of columns and saved views is user data. Empty collections are
   // explicit, so "removed the last item" differs from an old writer.
@@ -235,7 +249,7 @@ QByteArray SyncSerializer::serializeProfile(const Profile& p) {
   if(!p.docsState.isEmpty() && !root.contains("docs")) {
     root["docsState"] = p.docsState;
   }
-  return QJsonDocument(root).toJson(QJsonDocument::Indented);
+  return root;
 }
 
 std::optional<Profile> SyncSerializer::deserializeProfile(const QByteArray& json) {
@@ -243,7 +257,10 @@ std::optional<Profile> SyncSerializer::deserializeProfile(const QByteArray& json
   if(!doc.isObject()) {
     return std::nullopt;
   }
-  QJsonObject root = doc.object();
+  return profileFromJson(doc.object());
+}
+
+std::optional<Profile> SyncSerializer::profileFromJson(QJsonObject root) {
   const int format = root.take("syncFormat").toInt(1);
   if(format < 1 || format > 2 || !root.value("id").isString()) {
     return std::nullopt;

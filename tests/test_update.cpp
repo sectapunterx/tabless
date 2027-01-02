@@ -10,15 +10,19 @@
 #include "update/UpdateInstall.h"
 #include "update/Updater.h"
 #include "updater/BundleSwap.h"
+#include "updater/InstallNotice.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QNetworkAccessManager>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QTimeZone>
 
 #include <gtest/gtest.h>
@@ -178,6 +182,46 @@ TEST(UpdatePackage, ReadsTheOutcomeAHelperLeft) {
   EXPECT_EQ(bad.error, QStringLiteral("the administrator prompt was declined"));
 }
 
+TEST(UpdatePackage, NewAndLegacyOutcomeFilesContainOnlyKnownReasons) {
+  namespace notice = heap::updater::notice;
+  using heap::update::parseInstallOutcome;
+  EXPECT_EQ(notice::encode({}), "ok\n");
+  for(const char* reason : {notice::promptDeclined,
+                            notice::restoreFailed,
+                            notice::copyFailed,
+                            notice::imageFailed,
+                            notice::launchRestored,
+                            notice::launchUnconfirmed,
+                            notice::recoveryFailed}) {
+    const auto bytes = notice::encode(reason);
+    EXPECT_EQ(bytes, std::string("error\n") + reason + "\n");
+    const auto outcome = parseInstallOutcome(QByteArray::fromStdString(bytes));
+    EXPECT_TRUE(outcome.present);
+    EXPECT_FALSE(outcome.ok);
+    EXPECT_EQ(outcome.error, QString::fromLatin1(reason));
+  }
+  for(const char* raw : {"cannot move C:/Users/PRIVATE/Tabless aside: denied",
+                         "/usr/bin/ditto failed: /Users/PRIVATE/Tabless.app",
+                         "/usr/bin/hdiutil failed: PRIVATE@example.invalid",
+                         "Launch failed. Automatic recovery failed. Check PRIVATE and .tabless-upgrade-ABC123.",
+                         "the administrator prompt was declined\nPRIVATE",
+                         "https://example.invalid/PRIVATE"}) {
+    const auto bytes = notice::encode(raw);
+    EXPECT_EQ(bytes.find("PRIVATE"), std::string::npos);
+    EXPECT_EQ(bytes.find("ABC123"), std::string::npos);
+    EXPECT_EQ(bytes.find_first_of("\r\n", 6), bytes.size() - 1);
+    const auto legacy = parseInstallOutcome(QByteArray("error\n") + raw + '\n');
+    EXPECT_TRUE(legacy.present);
+    EXPECT_FALSE(legacy.ok);
+    EXPECT_FALSE(legacy.error.isEmpty());
+    EXPECT_FALSE(legacy.error.contains("PRIVATE"));
+    EXPECT_EQ(legacy.error, parseInstallOutcome(QByteArray::fromStdString(bytes)).error);
+  }
+  const auto pending = parseInstallOutcome("error\nCould not confirm the launch. Check both PRIVATE and PRIVATE.");
+  EXPECT_TRUE(pending.error.contains(".tabless-upgrade-"));
+  EXPECT_FALSE(pending.error.contains("PRIVATE"));
+}
+
 #ifdef Q_OS_WIN
 TEST(UpdatePackage, KeepsUnrelatedExecutablesInThePortableFolder) {
   const QTemporaryDir folder;
@@ -199,7 +243,7 @@ TEST(UpdatePackage, KeepsUnrelatedExecutablesInThePortableFolder) {
 TEST(UpdatePackage, StagingAnAppImageIsReversibleBeforeTheWorkspaceSave) {
   const QTemporaryDir folder;
   ASSERT_TRUE(folder.isValid());
-  const auto current = folder.filePath(QStringLiteral("Current.AppImage"));
+  const auto current = folder.filePath(QStringLiteral("PRIVATE.AppImage"));
   const auto download = folder.filePath(QStringLiteral("Update.AppImage"));
   QFile installed(current);
   QFile package(download);
@@ -238,7 +282,20 @@ TEST(UpdatePackage, StagingAnAppImageIsReversibleBeforeTheWorkspaceSave) {
   QString error;
   EXPECT_FALSE(plan.start(error));
   EXPECT_TRUE(error.contains("changed"));
+  EXPECT_FALSE(error.contains(folder.path()));
+  EXPECT_FALSE(error.contains("PRIVATE"));
   EXPECT_EQ(heap::update::sha256OfFile(current), hexSha256("other install"));
+}
+
+// Keep the low-priority worker runnable on single-core systems. A loop
+// polling processEvents() can keep it starved for the full timeout.
+static void waitForUpdateSignal(QEventLoop& loop) {
+  QTimer timeout;
+  timeout.setSingleShot(true);
+  timeout.setTimerType(Qt::PreciseTimer);
+  QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+  timeout.start(5000);
+  loop.exec();
 }
 
 class UpdateDownload : public ::testing::Test {
@@ -273,28 +330,35 @@ class UpdateDownload : public ::testing::Test {
               int& failure,
               const QString& asked = QStringLiteral("heap-v9.0.0-windows-portable.zip")) {
     u.setLatestReleaseUrl(m_server->base() + QStringLiteral("/latest"));
+    QEventLoop loop;
     bool checked = false;
-    QObject::connect(&u, &heap::update::Updater::updateAvailable, [&checked]() {
+    QObject::connect(&u, &heap::update::Updater::updateAvailable, &loop, [&]() {
       checked = true;
+      loop.quit();
     });
     u.checkForUpdates();
-    if(!heap::testing::waitFor(checked)) {
-      return QStringLiteral("no check");
+    if(!checked) {
+      waitForUpdateSignal(loop);
+      if(!checked) {
+        return QStringLiteral("no check");
+      }
     }
     QString ended;
-    QObject::connect(&u, &heap::update::Updater::downloadVerified, [&](const QString& p, const QString& s) {
+    QObject::connect(&u, &heap::update::Updater::downloadVerified, &loop, [&](const QString& p, const QString& s) {
       path = p;
       sha = s;
       ended = QStringLiteral("verified");
+      loop.quit();
     });
-    QObject::connect(&u, &heap::update::Updater::downloadFailed, [&](int kind, const QString&) {
+    QObject::connect(&u, &heap::update::Updater::downloadFailed, &loop, [&](int kind, const QString&) {
       failure = kind;
       ended = QStringLiteral("failed");
+      loop.quit();
     });
     u.downloadAsset(asked, m_dir.path());
-    heap::testing::waitUntil([&ended]() {
-      return !ended.isEmpty();
-    });
+    if(ended.isEmpty()) {
+      waitForUpdateSignal(loop);
+    }
     return ended;
   }
 
@@ -343,11 +407,14 @@ TEST_F(UpdateDownload, CancelAndRetryOwnTheirBytesAndReportOnlyTheCurrentResult)
   }));
   int successes = 0;
   int failures = 0;
-  QObject::connect(&u, &heap::update::Updater::downloadFailed, [&] {
+  QEventLoop loop;
+  QObject::connect(&u, &heap::update::Updater::downloadFailed, &loop, [&] {
     ++failures;
+    loop.quit();
   });
-  QObject::connect(&u, &heap::update::Updater::downloadVerified, [&](const QString& path, const QString& digest) {
+  QObject::connect(&u, &heap::update::Updater::downloadVerified, &loop, [&](const QString& path, const QString& digest) {
     ++successes;
+    loop.quit();
     EXPECT_EQ(QThread::currentThread(), u.thread());
     EXPECT_EQ(digest, hexSha256(package));
     EXPECT_EQ(heap::update::sha256OfFile(path), digest);
@@ -360,9 +427,10 @@ TEST_F(UpdateDownload, CancelAndRetryOwnTheirBytesAndReportOnlyTheCurrentResult)
   u.cancelDownload();
   ASSERT_FALSE(u.isDownloading());
   u.downloadAsset(name, retry.path());
-  ASSERT_TRUE(heap::testing::waitUntil([&] {
-    return !u.isDownloading();
-  }));
+  if(u.isDownloading()) {
+    waitForUpdateSignal(loop);
+  }
+  ASSERT_FALSE(u.isDownloading());
   EXPECT_EQ(successes, 1);
   EXPECT_EQ(failures, 0);
   EXPECT_FALSE(QFileInfo::exists(m_dir.filePath(name)));
@@ -540,10 +608,18 @@ class MacUpdate : public ::testing::Test {
     return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
   }
 
+  void checkRecoveryNotice(const QString& error) const {
+    EXPECT_TRUE(error.contains("Finder"));
+    EXPECT_TRUE(error.contains(".tabless-upgrade-*/Tabless.app"));
+    EXPECT_FALSE(error.contains("ABC123"));
+    EXPECT_FALSE(error.contains("Applications for work"));
+    EXPECT_FALSE(error.contains(tmp.path()));
+  }
+
   void SetUp() override {
     ASSERT_TRUE(tmp.isValid());
     installed = tmp.filePath(QStringLiteral("Applications for work/Tabless.app"));
-    staged = tmp.filePath(QStringLiteral("Applications for work/.new/Tabless.app"));
+    staged = tmp.filePath(QStringLiteral("Applications for work/.tabless-upgrade-ABC123/Tabless.app"));
     makeApp(installed, "previous");
     makeApp(staged, "candidate");
     ops.identity = identity;
@@ -603,7 +679,9 @@ TEST_F(MacUpdate, CancelledOrEarlyExitRestoresTheWorkingCopy) {
     pending.close();
     return mac::finishLaunch(tmp.path(), id, false);
   };
-  EXPECT_FALSE(mac::replace(installed, staged, "previous", ops).isEmpty());
+  const auto error = mac::replace(installed, staged, "previous", ops);
+  EXPECT_TRUE(error.contains("Restored the previous version"));
+  EXPECT_FALSE(error.contains(installed));
   EXPECT_EQ(identity(installed), "previous");
   EXPECT_FALSE(QFileInfo::exists(staged));
   EXPECT_EQ(exchanges, 2);
@@ -617,7 +695,7 @@ TEST_F(MacUpdate, ApplicationStillStartingKeepsBothBundles) {
     return mac::finishLaunch(tmp.path(), id, true);
   };
   const auto error = mac::replace(installed, staged, "previous", ops);
-  EXPECT_TRUE(error.contains(staged));
+  checkRecoveryNotice(error);
   EXPECT_FALSE(mac::confirmLaunch(tmp.path(), identity(installed), identity(installed)));
   EXPECT_EQ(identity(installed), "candidate");
   EXPECT_EQ(identity(staged), "previous");
@@ -632,7 +710,7 @@ TEST_F(MacUpdate, FailedRollbackNeverDeletesTheOriginal) {
   ops.launch = [](const QString&, const QString&) {
     return mac::Launch::Exited;
   };
-  EXPECT_TRUE(mac::replace(installed, staged, "previous", ops).contains(staged));
+  checkRecoveryNotice(mac::replace(installed, staged, "previous", ops));
   EXPECT_EQ(identity(installed), "candidate");
   EXPECT_EQ(identity(staged), "previous");
 }
@@ -642,7 +720,7 @@ TEST_F(MacUpdate, AReplacementDuringLaunchIsNeverRemovedOrOverwritten) {
     makeApp(installed, "another");
     return mac::Launch::Exited;
   };
-  EXPECT_TRUE(mac::replace(installed, staged, "previous", ops).contains(staged));
+  checkRecoveryNotice(mac::replace(installed, staged, "previous", ops));
   EXPECT_EQ(identity(installed), "another");
   EXPECT_EQ(identity(staged), "previous");
   EXPECT_EQ(exchanges, 1);
@@ -650,7 +728,9 @@ TEST_F(MacUpdate, AReplacementDuringLaunchIsNeverRemovedOrOverwritten) {
 
 TEST_F(MacUpdate, AReplacementBeforeStagingNeverLaunches) {
   makeApp(installed, "another");
-  EXPECT_FALSE(mac::replace(installed, staged, "previous", ops).isEmpty());
+  const auto error = mac::replace(installed, staged, "previous", ops);
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_FALSE(error.contains(installed));
   EXPECT_EQ(identity(installed), "another");
   EXPECT_EQ(exchanges, 0);
   EXPECT_EQ(launches, 0);
@@ -660,7 +740,9 @@ TEST_F(MacUpdate, DeniedExchangeNeverLaunchesOrTouchesTheWorkingCopy) {
   ops.exchange = [](const QString&, const QString&) {
     return false;
   };
-  EXPECT_FALSE(mac::replace(installed, staged, "previous", ops).isEmpty());
+  const auto error = mac::replace(installed, staged, "previous", ops);
+  EXPECT_TRUE(error.contains("original is unchanged"));
+  EXPECT_FALSE(error.contains(installed));
   EXPECT_EQ(identity(installed), "previous");
   EXPECT_FALSE(QFileInfo::exists(staged));
   EXPECT_EQ(launches, 0);
@@ -671,7 +753,7 @@ TEST_F(MacUpdate, ForeignBackupIsNotRemovedEvenAfterConfirmation) {
     makeApp(staged, "another");
     return mac::Launch::Ready;
   };
-  EXPECT_TRUE(mac::replace(installed, staged, "previous", ops).contains(staged));
+  checkRecoveryNotice(mac::replace(installed, staged, "previous", ops));
   EXPECT_EQ(identity(installed), "candidate");
   EXPECT_EQ(identity(staged), "another");
   EXPECT_EQ(exchanges, 1);
@@ -736,6 +818,48 @@ TEST(UpdateBundleSwap, AFailedSwapLeavesTheOldVersion) {
   EXPECT_FALSE(heap::updater::swapBundle(root / "nothing-here", target, error));
   EXPECT_FALSE(error.empty());
   EXPECT_EQ(readFile(target / "heap.exe"), "old exe");
+}
+
+TEST(UpdateBundleSwap, FailedCopyRestoresTheOriginalWithoutPublishingItsName) {
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const fs::path root(tmp.path().toStdWString());
+  const auto target = root / "PRIVATE";
+  const auto staging = root / "staging";
+  const fs::path name("PRIVATE.dll");
+  writeFile(staging / name, "replacement");
+  const auto failure = [&](const heap::updater::SwapOperations& ops = {}) {
+    auto reason = std::string{};
+    if(heap::updater::swapBundle(staging, target, reason, ops)) {
+      ADD_FAILURE() << "A rejected bundle must not be installed";
+    }
+    return reason;
+  };
+  EXPECT_EQ(failure(), heap::updater::notice::targetMissing);
+  writeFile(target / name, "original");
+
+  const auto failCopy = [](const fs::path&, const fs::path& to, std::error_code& ec) {
+    writeFile(to, "partial copy");
+    ec = std::make_error_code(std::errc::no_space_on_device);
+  };
+  const heap::updater::SwapOperations noSpace{.copy = failCopy};
+  EXPECT_EQ(failure(noSpace), heap::updater::notice::copyFailed);
+  EXPECT_EQ(readFile(target / name), "original");
+  EXPECT_FALSE(fs::exists(target / ".heap-update-old"));
+
+  const heap::updater::SwapOperations noRestore{.copy = failCopy, .restore = [](const fs::path&, const fs::path&, std::error_code& ec) {
+                                                  ec = std::make_error_code(std::errc::permission_denied);
+                                                }};
+  const std::string error = failure(noRestore);
+  const auto backup = target / ".heap-update-old" / name;
+  EXPECT_EQ(readFile(backup), "original");
+  EXPECT_EQ(error.find("PRIVATE"), std::string::npos);
+  EXPECT_NE(error.find(".heap-update-old"), std::string::npos);
+
+  // A later successful copy must not overwrite the only working version.
+  EXPECT_EQ(failure(), heap::updater::notice::restoreFailed);
+  EXPECT_EQ(readFile(backup), "original");
+  EXPECT_FALSE(fs::exists(target / name));
 }
 
 // ─── The feature build beside stable (APP-309) ───────────────────────
@@ -807,10 +931,19 @@ TEST_F(UpdateDownload, TheFeatureBuildIsCheckedAgainstItsOwnSums) {
   });
   EXPECT_EQ(fb.remoteVersion(), QStringLiteral("v9.1.0-feature-abc1234"));
   EXPECT_FALSE(fb.installed());
-  fb.install();
-  heap::testing::waitUntil([&fb]() {
+  QEventLoop loop;
+  const auto finished = [&fb] {
     return fb.phase() == QStringLiteral("error") || fb.phase().isEmpty();
+  };
+  QObject::connect(&fb, &heap::update::FeatureBuild::changed, &loop, [&] {
+    if(finished()) {
+      loop.quit();
+    }
   });
+  fb.install();
+  if(!finished()) {
+    waitForUpdateSignal(loop);
+  }
   EXPECT_EQ(fb.phase(), QStringLiteral("error"));
   EXPECT_EQ(fb.error(), QStringLiteral("checksum"));
   EXPECT_FALSE(fb.installed());
@@ -1048,9 +1181,13 @@ TEST_F(UpdateChannelCheck, ARepeatCheckSendsTheETagAndA304ReusesTheAnswer) {
   m_server->routeSequence("GET /latest", {{200, body, {{"ETag", "\"rel-1\""}}}, {304, QByteArray(), {{"ETag", "\"rel-1\""}}}});
   auto u = updater(QStringLiteral("0.9.5"), QStringLiteral("/latest"));
   u->setChannel(QStringLiteral("feature"), QStringLiteral("abc1234"), QStringLiteral("macos"));
+  EXPECT_EQ(u->findChild<QNetworkAccessManager*>(), nullptr);
   EXPECT_EQ(checkOnce(*u), QStringLiteral("available v0.9.5-feature-def5678"));
+  auto* manager = u->findChild<QNetworkAccessManager*>();
+  ASSERT_NE(manager, nullptr);
   m_now = m_now.addSecs(60);
   EXPECT_EQ(checkOnce(*u), QStringLiteral("available v0.9.5-feature-def5678")) << "the 304 answered from the remembered body";
+  EXPECT_EQ(u->findChild<QNetworkAccessManager*>(), manager);
   ASSERT_EQ(m_server->requests().size(), 2);
   EXPECT_TRUE(m_server->requests().at(0).headers.value("if-none-match").isEmpty());
   EXPECT_EQ(m_server->requests().at(1).headers.value("if-none-match"), QByteArray("\"rel-1\""));
@@ -1095,6 +1232,7 @@ TEST(UpdateChannel, ATestRunNeverAsksTheRealGitHub) {
   heap::update::Updater real(QStringLiteral("0.9.5"));
   EXPECT_FALSE(real.wouldCheck(false));
   EXPECT_FALSE(real.checkForUpdates(true));
+  EXPECT_EQ(real.findChild<QNetworkAccessManager*>(), nullptr);
   heap::update::Updater local(QStringLiteral("0.9.5"));
   local.setLatestReleaseUrl(QStringLiteral("http://127.0.0.1:1/latest"));
   EXPECT_TRUE(local.wouldCheck(true)) << "a local fake is fine";

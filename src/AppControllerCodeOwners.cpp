@@ -383,6 +383,17 @@ void AppController::refreshTrackerOwners(const QString& taskId, bool force) {
     return;  // no PR: nothing to say
   }
   const QString key = QStringLiteral("tracker:") + taskId;
+  const bool changedPr = m_codeOwners.contains(key) && m_codeOwners.value(key).value("prUrl").toString() != ticket.url;
+  const auto settings = settingsMap().value("git").toMap();
+  const bool enabled = settings.value("codeOwners", true).toBool() && settings.value("watchPrState", true).toBool();
+  // On window activation the current reports are still fresh in most cases.
+  // Skip the scan for a matching checkout only if neither the PR nor access changed.
+  if(enabled && !force && !changedPr) {
+    const auto asked = m_trackerOwnersAt.value(taskId);
+    if(asked.isValid() && asked.elapsed() < kTrackerOwnersEveryMs) {
+      return;
+    }
+  }
   // A watched repo already reads this PR's owners.
   for(auto it = m_codeOwners.constBegin(); it != m_codeOwners.constEnd(); ++it) {
     if(it.key() != key && it->value(QStringLiteral("taskId")).toString() == taskId && it->value("prUrl").toString() == ticket.url &&
@@ -393,7 +404,7 @@ void AppController::refreshTrackerOwners(const QString& taskId, bool force) {
   heap::git::PrInfo known;
   known.number = ref.number;
   known.url = ticket.url;
-  if(m_codeOwners.contains(key) && m_codeOwners.value(key).value("prUrl").toString() != ticket.url) {
+  if(changedPr) {
     m_trackerOwnersAt.remove(taskId);
     m_codeOwners.remove(key);
     emit codeOwnersChanged();
@@ -411,16 +422,11 @@ void AppController::refreshTrackerOwners(const QString& taskId, bool force) {
     report[QStringLiteral("branch")] = branch;
     storeOwnersEntry(key, report);
   };
-  const auto settings = settingsMap().value("git").toMap();
-  if(!settings.value("codeOwners", true).toBool() || !settings.value("watchPrState", true).toBool()) {
+  if(!enabled) {
     store(heap::git::ownersReasonVariant(QStringLiteral("off"), ref.host, ref.glab, known));
     return;
   }
-  QElapsedTimer& asked = m_trackerOwnersAt[taskId];
-  if(!force && asked.isValid() && asked.elapsed() < kTrackerOwnersEveryMs) {
-    return;
-  }
-  asked.start();
+  m_trackerOwnersAt[taskId].start();
 
   const QList<heap::git::ForgeAuth> creds = forgeCredentials();
   const heap::git::ForgeAuth* auth = nullptr;
@@ -538,22 +544,25 @@ void AppController::refreshTrackerOwnersAll() {
   }
   // My open PR / MR cards, once the login on their forge is known: the
   // sidebar's "who to ping" without opening each of them.
-  QSet<QString> mine;
-  for(const QString& login : std::as_const(m_forgeLogins)) {
-    mine.insert(login.toLower());
-  }
-  int budget = 20;
-  for(const Task& t : m_tasks.items()) {
-    if(budget <= 0) {
-      break;
+  if(!m_forgeLogins.isEmpty()) {
+    QSet<QString> mine;
+    for(const QString& login : std::as_const(m_forgeLogins)) {
+      mine.insert(login.toLower());
     }
-    if(t.archived || !isReviewItem(t) || ids.contains(t.id) ||
-       t.externalMeta.details.value(QStringLiteral("state")).toString() != QLatin1String("open") ||
-       !mine.contains(t.externalMeta.author.toLower())) {
-      continue;
+    QSet<QString> seen(ids.cbegin(), ids.cend());
+    int budget = 20;
+    for(const Task& t : m_tasks.items()) {
+      if(t.archived || !isReviewItem(t) || seen.contains(t.id) ||
+         t.externalMeta.details.value(QStringLiteral("state")).toString() != QLatin1String("open") ||
+         !mine.contains(t.externalMeta.author.toLower())) {
+        continue;
+      }
+      seen.insert(t.id);
+      ids << t.id;
+      if(--budget == 0) {
+        break;
+      }
     }
-    ids << t.id;
-    --budget;
   }
   for(const QString& id : std::as_const(ids)) {
     refreshTrackerOwners(id, false);

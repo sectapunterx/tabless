@@ -22,15 +22,24 @@ QVariant dateOrNull(const QDateTime& d) {
 // Only nest issues already present in the filtered personal list. A reference
 // in Jira is not permission to load the rest of the project's issues.
 QVariantList nestTickets(const QVariantList& rows, const QHash<QString, QString>& resolved) {
+  // This is the default list, including for entirely local workspaces.
+  // Without a resolved subtask there is nothing to reorder or annotate.
+  if(resolved.isEmpty()) {
+    return rows;
+  }
   QSet<QString> visible;
+  visible.reserve(rows.size());
   for(const QVariant& row : rows) {
-    visible.insert(row.toMap().value("id").toString());
+    visible.insert(row.toMap().value(QStringLiteral("id")).toString());
   }
   QHash<QString, QString> parents;
   for(auto it = resolved.cbegin(); it != resolved.cend(); ++it) {
     if(it.key() != it.value() && visible.contains(it.value())) {
       parents.insert(it.key(), it.value());
     }
+  }
+  if(parents.isEmpty()) {
+    return rows;
   }
   // Jira has one level of sub-tasks beneath an issue. Keep malformed
   // chains and cycles visible rather than recursively following them.
@@ -108,9 +117,16 @@ QVariantList AppController::taskListRows(const QString& query,
   v.priorities = priorities;
   v.archived = showArchived;
   const QDate today = m_today.isValid() ? m_today : QDate::currentDate();
-  QStringList order;
-  for(const QVariant& s : m_statuses) {
-    order << s.toMap().value(QStringLiteral("id")).toString();
+  QHash<QString, int> statusOrder;
+  if(groupBy == QStringLiteral("status")) {
+    // Keep the first position, as statusIndexOf does, even in old data
+    // with duplicate column ids. Other lenses do not sort by column.
+    for(int i = 0; i < m_statuses.size(); ++i) {
+      const auto id = m_statuses.at(i).toMap().value(QStringLiteral("id")).toString();
+      if(!statusOrder.contains(id)) {
+        statusOrder.insert(id, i);
+      }
+    }
   }
 
   struct Src {
@@ -200,8 +216,10 @@ QVariantList AppController::taskListRows(const QString& query,
     }
     it.due = heap::local::displayDueAt(t).date();
     it.done = t.archived || s.category == QStringLiteral("done");
-    it.status = t.status;
-    it.statusIndex = s.own ? std::max(0, static_cast<int>(order.indexOf(t.status))) : order.size();
+    if(groupBy == QStringLiteral("status")) {
+      it.status = t.status;
+      it.statusIndex = statusOrder.value(t.status, 0);
+    }
     it.priority = heap::local::effectivePriority(t);
     // A name can be changed or shared. Selection, grouping and returning to a
     // row must all use its owner, even for equal ticket keys in two profiles.
@@ -226,7 +244,7 @@ QVariantList AppController::taskListRows(const QString& query,
                      {QStringLiteral("from"), g.from.isValid() ? QVariant(g.from) : QVariant()},
                      {QStringLiteral("to"), g.to.isValid() ? QVariant(g.to) : QVariant()}};
     if(g.key == QStringLiteral("status")) {
-      const int si = statusIndexOf(g.value);
+      const int si = statusOrder.value(g.value, -1);
       head[QStringLiteral("name")] = si >= 0 ? m_statuses.at(si).toMap().value(QStringLiteral("name")).toString() : g.value;
       head[QStringLiteral("category")] = si >= 0 ? statusCategory(g.value) : heap::board::defaultCategoryFor(g.value);
     }

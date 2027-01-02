@@ -431,11 +431,14 @@ TestCase {
     function test_more_menu_opens_the_palette_and_keeps_settings_separate() {
         const sb = bar(true);
         const more = findChild(sb, "sidebar-more");
-        const menu = findChild(sb, "sidebar-more-menu");
+        verify(!findChild(sb, "sidebar-more-menu"));
+        verify(!findChild(sb, "tools-popover"));
         let opened = 0;
         sb.paletteRequested.connect(() => { opened++; });
         verify(findChild(sb, "sidebar-section-settings").visible);
         mouseClick(more);
+        const menu = findChild(sb, "sidebar-more-menu");
+        verify(!!menu);
         tryCompare(menu, "opened", true);
         const actions = [];
         for (let i = 0; i < menu.count; i++) {
@@ -445,18 +448,27 @@ TestCase {
         compare(actions, ["sidebar-palette", "sidebar-tools", "sidebar-customize", "sidebar-theme-toggle", "sidebar-hotkeys"]);
         mouseClick(menu.itemAt(1));
         tryVerify(() => opened === 1 && !menu.visible);
+        verify(!findChild(sb, "tools-popover"), "the palette never needs the tools list");
+        mouseClick(more);
+        tryCompare(menu, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
     }
 
     function test_tools_keyboard_returns_one_level_at_a_time() {
         const sb = bar(false);
-        const menu = findChild(sb, "sidebar-more-menu");
-        const tools = findChild(sb, "tools-popover");
+        verify(!findChild(sb, "sidebar-more-menu"));
         const trigger = findChild(sb, "sidebar-tools-btn");
         trigger.forceActiveFocus(Qt.TabFocusReason);
         keyClick(Qt.Key_Return);
+        const menu = findChild(sb, "sidebar-more-menu");
+        verify(!!menu);
         tryCompare(menu, "opened", true);
+        verify(!findChild(sb, "tools-popover"));
         menu.currentIndex = 2;
         keyClick(Qt.Key_Return);
+        tryVerify(() => !!findChild(sb, "tools-popover"));
+        const tools = findChild(sb, "tools-popover");
         tryCompare(tools, "opened", true);
         tryVerify(() => !!tools.currentTool);
         const first = tools.currentTool;
@@ -477,14 +489,17 @@ TestCase {
 
     function test_tools_hover_keeps_parent_and_never_activates_a_command() {
         const sb = bar(false);
-        const menu = findChild(sb, "sidebar-more-menu");
-        const tools = findChild(sb, "tools-popover");
         let activated = "";
         sb.toolCommandRequested.connect(id => { activated = id; });
         mouseClick(findChild(sb, "sidebar-more"));
+        const menu = findChild(sb, "sidebar-more-menu");
+        verify(!!menu);
         tryCompare(menu, "opened", true);
+        verify(!findChild(sb, "tools-popover"));
         const row = menu.itemAt(2);
         mouseMove(row, row.width / 2, row.height / 2);
+        tryVerify(() => !!findChild(sb, "tools-popover"));
+        const tools = findChild(sb, "tools-popover");
         tryCompare(tools, "opened", true);
         verify(menu.visible);
         compare(activated, "");
@@ -493,7 +508,44 @@ TestCase {
         verify(tools.visible);
         mouseClick(target);
         tryCompare(menu, "visible", false);
+        tryCompare(tools, "visible", false);
         tryVerify(() => activated === "recap.open");
+    }
+
+    function test_screen_context_menus_are_created_for_the_requested_row_only() {
+        Workspace.enterEdit();
+        try {
+            const id = Workspace.addCustomPage("My screen", "columns", "");
+            const sb = bar(true);
+            const nav = findChild(sb, "sidebar-navigation");
+            const today = findChild(sb, "sidebar-section-today");
+            const page = findChild(sb, "sidebar-custom-page-" + id);
+            tryVerify(() => fullyIn(today, nav) && fullyIn(page, nav));
+            verify(!findChild(sb, "sidebar-section-menu"));
+            verify(!findChild(sb, "sidebar-page-menu"));
+            mouseClick(today, 20, today.height / 2, Qt.RightButton);
+            const sectionMenu = findChild(sb, "sidebar-section-menu");
+            verify(!!sectionMenu);
+            tryCompare(sectionMenu, "opened", true);
+            compare(sectionMenu.targetId, "today");
+            verify(!findChild(sb, "sidebar-page-menu"));
+            keyClick(Qt.Key_Escape);
+            tryCompare(sectionMenu, "visible", false);
+
+            let opened = "";
+            sb.customPageRequested.connect(pageId => { opened = pageId; });
+            mouseClick(page, 20, page.height / 2, Qt.RightButton);
+            const pageMenu = findChild(sb, "sidebar-page-menu");
+            verify(!!pageMenu);
+            tryCompare(pageMenu, "opened", true);
+            compare(pageMenu.targetId, id);
+            mouseClick(pageMenu.itemAt(0));
+            tryCompare(pageMenu, "visible", false);
+            compare(opened, id);
+            verify(!findChild(sb, "sidebar-more-menu") && !findChild(sb, "tools-popover"));
+        } finally {
+            Workspace.cancelDraft();
+        }
     }
 
     // ── the profile ──
@@ -523,8 +575,16 @@ TestCase {
         AppController.activeProfileId = home;
         try {
             const sb = bar(true);
-            sb.profileSwitcher.openMenu();
+            verify(!findChild(sb.profileSwitcher, "sidebar-profile-picker"));
+            const trigger = findChild(sb.profileSwitcher, "sidebar-profile");
+            // The profile name acquires a width before the row is laid out.
+            // Click once the full target is inside the clipped rail.
+            tryVerify(() => trigger.visible && trigger.width > 0 && trigger.height > 0
+                      && trigger.mapToItem(sb, 0, 0).x >= 0
+                      && trigger.mapToItem(sb, trigger.width, 0).x <= sb.width);
+            mouseClick(trigger);
             const picker = findChild(sb.profileSwitcher, "sidebar-profile-picker");
+            verify(!!picker);
             tryCompare(picker, "opened", true);
             keyClick(Qt.Key_S); keyClick(Qt.Key_B); keyClick(Qt.Key_Minus);
             tryVerify(() => picker.matches.length === made.length, 1000, "the search did not narrow the list");

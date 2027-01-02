@@ -3,8 +3,8 @@
 // Every view used to hang off one Loader whose sourceComponent was swapped, so
 // switching away destroyed the item: the board lost its scroll position and
 // column focus, and the notes editor lost its caret, its scroll and its whole
-// undo history. Board, Notes and Docs are kept alive now; the cheap views are
-// still rebuilt on demand.
+// undo history. Each workspace now gets built on first use and survives
+// subsequent visits. A clean launch should not construct the other screens.
 //
 // The window itself is instantiated so this tests the real wiring in Main.qml
 // rather than a look-alike.
@@ -22,11 +22,27 @@ TestCase {
 
     function initTestCase() {
         tc.savedView = AppController.currentView;
+        AppController.markWelcomeSeen();
+        AppController.ackWhatsNew();
+        AppController.currentView = "today";
         const comp = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/Main.qml");
         tryCompare(comp, "status", Component.Ready, 5000);
         verify(comp.status === Component.Ready, comp.errorString());
         tc.win = comp.createObject(null);
         verify(tc.win !== null);
+        const splash = findChild(tc.win, "splash");
+        verify(splash && !splash.visible, "returning users can read the first frame");
+        tryVerify(() => !!tc.win.activeViewItem() && tc.win.activeViewItem().visible);
+        tc.win.requestActivate();
+        // Cover the former 1.8 s idle timer. An unopened workspace should
+        // still be absent, even after the event loop has been idle.
+        wait(2200);
+        compare(AppController.currentView, "today");
+        verify(!tc.win._boardItem && !tc.win._listItem);
+        for (const name of ["task-doc", "event-panel", "ws-element-inspector", "notes-list-pane",
+                            "first-run", "ci-popover", "git-context", "git-work-dialog", "person-editor", "person-picker",
+                            "profile-editor", "profile-move-dialog", "calendar-export-options"])
+            verify(!findChild(tc.win, name), name + " constructed before use");
     }
 
     function cleanupTestCase() {
@@ -44,6 +60,99 @@ TestCase {
         tryVerify(function () { return tc.win.activeViewItem() !== null; }, 3000,
                   "no item for view " + view);
         return tc.win.activeViewItem();
+    }
+
+    function test_00_first_month_does_not_build_a_second_calendar() {
+        const month = show("month");
+        const cal = findChild(tc.win.contentItem, "calendar-view");
+        verify(cal && month);
+        compare(cal.zoom, "month");
+        verify(!findChild(cal, "week-hour-scroll"));
+        show("today");
+        compare(cal.zoom, "month");
+        verify(!findChild(cal, "week-hour-scroll"));
+        verify(show("week") !== month);
+        verify(!!findChild(cal, "week-hour-scroll"));
+        verify(!findChild(cal, "week-block-menu"));
+        compare(show("month"), month);
+    }
+
+    function test_tray_pauses_visible_rebuilds_and_coalesces_updates() {
+        const today = show("today");
+        tryCompare(today, "activeView", true);
+        wait(0);
+        try {
+            tc.win.hide();
+            tryCompare(today, "activeView", false);
+            const rev = today._rev;
+            for (let i = 0; i < 50; ++i) today.requestRefresh();
+            wait(0);
+            compare(today._rev, rev);
+            verify(today._dirtyWhileInactive);
+            tc.win.showNormal();
+            tryCompare(today, "activeView", true);
+            compare(today._rev, rev + 1);
+            verify(!today._dirtyWhileInactive);
+        } finally {
+            tc.win.showNormal();
+        }
+    }
+
+    function test_the_first_task_opens_synchronously_and_reuses_the_sheet() {
+        const d = AppController.newTaskDraft("todo");
+        d._isNew = true;
+        d.id = "SHEET-1";
+        d.title = "Return to the same issue";
+        verify(AppController.saveTask(d));
+        try {
+            tc.win.openTask(d.id);
+            const first = findChild(tc.win.contentItem, "task-doc");
+            verify(first && first.opened);
+            compare(first.taskId, d.id);
+            verify(!tc.win.eventEditor);
+            first.close();
+            tryCompare(first, "opened", false);
+            tc.win.openTask(d.id);
+            compare(tc.win.taskDoc, first);
+            verify(first.opened);
+        } finally {
+            tc.win.taskDoc?.close();
+            AppController.deleteTask(d.id);
+        }
+    }
+
+    function test_profile_command_owns_its_modal_scope_and_keeps_the_editor() {
+        tc.win.runCommand("profile.new");
+        const editor = findChild(tc.win, "profile-editor");
+        verify(!!editor);
+        tryCompare(editor, "opened", true);
+        verify(tc.win._contactOrProfileOpen);
+        verify(tc.win._modalOpen);
+        verify(!findChild(tc.win, "person-editor"));
+        editor.close();
+        tryCompare(tc.win, "_contactOrProfileOpen", false);
+        tc.win.runCommand("profile.new");
+        tryCompare(editor, "opened", true);
+        compare(findChild(tc.win, "profile-editor"), editor);
+        editor.close();
+        tryCompare(editor, "visible", false);
+    }
+
+    function test_git_requests_load_only_the_requested_form() {
+        const request = { owner: AppController.activeProfileId, token: "no-worktree", choices: [] };
+        AppController.gitContextRequested(request);
+        const context = findChild(tc.win, "git-context");
+        verify(!!context);
+        tryCompare(context, "opened", true);
+        verify(!findChild(tc.win, "git-work-dialog"));
+        context.close();
+        tryCompare(context, "visible", false);
+        AppController.gitWorkRequested(request);
+        const work = findChild(tc.win, "git-work-dialog");
+        verify(!!work);
+        tryCompare(work, "opened", true);
+        work.close();
+        tryCompare(work, "visible", false);
     }
 
     // The three that hold state the user would notice losing.
@@ -81,6 +190,9 @@ TestCase {
         compare(show("docs"), notes);
         compare(AppController.currentView, "docs");
         compare(notes.mode, "docs");
+        show("today");
+        compare(notes.mode, "docs", "leaving Docs must not switch a hidden editor into Notes");
+        compare(show("docs"), notes);
         show("notes");
         compare(notes.mode, "notes");
     }

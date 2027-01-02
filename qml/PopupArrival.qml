@@ -27,6 +27,8 @@ ParallelAnimation {
     // namespaces type-check as different classes.
     required property var popup
     property bool dialog: true
+    // Quick input needs a readable first frame. Keep the return cue on close.
+    property bool immediate: false
     property Item origin: null
 
     readonly property Connections _watch: Connections {
@@ -44,6 +46,7 @@ ParallelAnimation {
                 else if (anchor.width > 0 && anchor.height > 0 && anchor.width < win.width / 2 && anchor.height <= Theme.px(72))
                     arrival.origin = anchor;
             }
+            if (arrival.immediate) { arrival._rest(); return; }
             arrival._install();
             arrival.popup.opacity = 0;
             arrival.grow = arrival.dialog ? Theme.dialogScaleFrom : 1;
@@ -51,7 +54,7 @@ ParallelAnimation {
             arrival.start();
         }
         function onOpened() {
-            if (Theme.motion > 0) arrival._install();
+            if (!arrival.immediate && Theme.motion > 0) arrival._install();
         }
         function onAboutToHide() { arrival.stop(); arrival._rest(); }
         function onClosed() {

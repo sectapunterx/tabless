@@ -17,11 +17,13 @@
 #include "git/BranchTaskResolve.h"
 #include "platform/Paths.h"
 #include "storage/Attachments.h"
+#include "sync/SyncSerializer.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
@@ -36,6 +38,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <string_view>
 #include <vector>
 
@@ -142,7 +145,7 @@ TEST(CliVerbScan, AnyOtherWordIsAnUnknownCommand) {
   EXPECT_EQ(classifyArgs({"--data-dir", "C:/x", "frobnicate"}), Invocation::Command);
   const ParsedArgs p = parseArgs({QStringLiteral("frobnicate")});
   EXPECT_FALSE(p.ok);
-  EXPECT_EQ(p.error, QStringLiteral("unknown command 'frobnicate'"));
+  EXPECT_EQ(p.error, QStringLiteral("unknown command"));
 }
 
 // A stray word after a window option, or a path, is the window launch's own
@@ -214,6 +217,26 @@ TEST(CliArgs, RefusesWhatACommandDoesNotUse) {
   EXPECT_FALSE(parseArgs({QStringLiteral("list"), QStringLiteral("--stauts"), QStringLiteral("x")}).ok);
   EXPECT_FALSE(parseArgs({QStringLiteral("frobnicate")}).ok);
   EXPECT_FALSE(parseArgs({QStringLiteral("list"), QStringLiteral("--data-dir"), QString()}).ok);
+}
+
+TEST(CliArgs, InvalidInputDoesNotBecomeADiagnostic) {
+  const QString marker = QStringLiteral("private-probe");
+  const QString email = marker + QStringLiteral("@example.invalid");
+  const QString url = QStringLiteral("https://example.invalid/") + marker;
+  for(const QStringList& args : {QStringList{email},
+                                 QStringList{"list", QStringLiteral("--") + marker},
+                                 QStringList{"today", url},
+                                 QStringList{"done", "APP-1", email},
+                                 QStringList{"someday", "APP-1", email},
+                                 QStringList{"est", "APP-1", email},
+                                 QStringList{"timer", url},
+                                 QStringList{"focus", url},
+                                 QStringList{"focus", "start", "APP-1", url}}) {
+    const auto parsed = parseArgs(args);
+    EXPECT_FALSE(parsed.ok);
+    EXPECT_FALSE(parsed.error.isEmpty());
+    EXPECT_FALSE(parsed.error.contains(marker));
+  }
 }
 
 TEST(CliArgs, HelpAndVersion) {
@@ -445,8 +468,11 @@ TEST(CliQueries, RepeatedFullIdsAndTrackerKeysNeedAnExplicitTarget) {
   s.profiles[1].tasks.append(mkTask("APP-1", "other profile"));
   QString why;
   EXPECT_FALSE(resolveTaskArg(s, "APP-1", {}, &why).found());
-  EXPECT_TRUE(why.contains("--profile work id:APP-1"));
-  EXPECT_TRUE(why.contains("--profile home id:APP-1"));
+  EXPECT_TRUE(why.contains("--profile <id> id:<local-id>"));
+  EXPECT_TRUE(why.contains("list --profile <id> --json"));
+  EXPECT_FALSE(why.contains("APP-1"));
+  EXPECT_FALSE(why.contains("work"));
+  EXPECT_FALSE(why.contains("home"));
   EXPECT_EQ(resolveTaskArg(s, "APP-1", {}, &why, "Home").profile, 1);
   EXPECT_FALSE(resolveTaskArg(s, "APP-2", {}, &why, "Home").found());
   EXPECT_FALSE(resolveTaskArg(s, "APP-1", {}, &why, "missing").found());
@@ -459,11 +485,36 @@ TEST(CliQueries, RepeatedFullIdsAndTrackerKeysNeedAnExplicitTarget) {
     s.profiles[0].tasks.append(issue);
   }
   EXPECT_FALSE(resolveTaskArg(s, "api#42", {}, &why, "Work").found());
+  EXPECT_FALSE(why.contains("api#42"));
+  EXPECT_FALSE(why.contains("id:one"));
   EXPECT_EQ(resolveTaskArg(s, "two/api#42", {}, &why).task, 3);
   EXPECT_EQ(resolveTaskArg(s, "id:one", {}, &why, "Work").task, 2);
   EXPECT_FALSE(parseArgs({"done", "APP-1", "--profile", " "}).ok);
   EXPECT_FALSE(parseArgs({"done", "APP-1", "--profile", "Work", "--profile", "Home"}).ok);
   EXPECT_FALSE(parseArgs({"done", ""}).ok);
+}
+
+TEST(CliQueries, LookupFailuresOmitNamesKeysAndArguments) {
+  auto s = twoProfiles();
+  s.profiles[0].name = "private-workspace";
+  const auto now = QDateTime::currentDateTime();
+  Request request;
+  request.verb = Verb::List;
+  request.json = true;
+  request.status = "private-column";
+  auto result = answer(s, request, now);
+  EXPECT_EQ(result.exitCode, kExitNotFound);
+  EXPECT_TRUE(result.err.contains("--status"));
+  EXPECT_FALSE((result.err + result.out).contains("private-"));
+  request.profile = "private-profile";
+  result = answer(s, request, now);
+  EXPECT_EQ(result.exitCode, kExitNotFound);
+  EXPECT_TRUE(result.err.contains("--profile"));
+  EXPECT_FALSE((result.err + result.out).contains("private-"));
+  QString reason;
+  EXPECT_FALSE(resolveTaskArg(s, "https://private-project.invalid/42", {}, &reason).found());
+  EXPECT_TRUE(reason.contains("list --json"));
+  EXPECT_FALSE(reason.contains("private-project"));
 }
 
 TEST(CliQueries, FindTaskPrefersExactThenAnyCaseThenKey) {
@@ -742,6 +793,98 @@ TEST_F(CliHeadlessTest, TerminalLogPersistsWithoutTakingOverAnOpenNote) {
   }
   AppController reopened;
   EXPECT_TRUE(reopened.noteBody(id).contains(QString::fromUtf8(bytes)));
+}
+
+// HEAP_BENCH_FULL_LOG=1 exercises exactly 100 MiB. Build the fixture as the
+// CLI spools it so process peak memory reflects the importer and viewer.
+TEST_F(CliHeadlessTest, StreamedLogKeepsStateSmallAndSearchesTheOmittedMiddle) {
+  const bool full = qEnvironmentVariable("HEAP_BENCH_FULL_LOG") == QLatin1String("1");
+  const qint64 size = full ? heap::attachments::kMaxFileBytes : 2LL * 1024 * 1024;
+  const QTemporaryDir spool(QDir(heap::paths::dataDir()).filePath(QStringLiteral(".stdin-XXXXXX")));
+  ASSERT_TRUE(spool.isValid());
+  QFile log(spool.filePath(QStringLiteral("terminal.log")));
+  ASSERT_TRUE(log.open(QIODevice::WriteOnly));
+  const QByteArray row = QByteArray("INFO build step completed").leftJustified(126, '.') + "\r\n";
+  const auto block = row.repeated(512);
+  const auto blocks = size / block.size();
+  const QByteArray marker = "\x1b[31mERROR\x1b[0m missing-artifact";
+  QCryptographicHash digest(QCryptographicHash::Sha256);
+  for(qint64 i = 0; i < blocks; ++i) {
+    auto part = block;
+    if(i == blocks / 2) {
+      part.replace(0, marker.size(), marker);
+    } else if(i == blocks - 1) {
+      part.replace(part.size() - row.size(), 13, "WARN finished");
+    }
+    digest.addData(part);
+    ASSERT_EQ(log.write(part), part.size());
+  }
+  log.close();
+  ASSERT_EQ(log.size(), size);
+
+  AppController app;
+  auto request = parseArgs({"note", "--stdin", "--title", "build", "--json"}).request;
+  request.value = QDir(spool.path()).dirName();
+  request.stdinOwner = request.profile = app.activeProfileId();
+  request.stdinAttachment = heap::attachments::idFor(digest.result(), QStringLiteral("terminal.log"));
+  EXPECT_LT(encodeRequest(request).size(), 1024);
+  QElapsedTimer clock;
+  clock.start();
+  const auto response = execute(app, request, QDateTime::currentDateTime());
+  const auto captureMs = clock.elapsed();
+  ASSERT_EQ(response.exitCode, kExitOk) << qPrintable(response.err);
+  ASSERT_LT(response.out.size(), 1024);
+  const auto json = QJsonDocument::fromJson(response.out.toUtf8()).object();
+  const auto id = json.value("attachmentId").toString();
+  ASSERT_EQ(id, request.stdinAttachment);
+  EXPECT_EQ(json.value("bytes").toInteger(), size);
+  EXPECT_TRUE(json.value("previewClipped").toBool());
+  const auto body = app.noteBody(json.value("noteId").toString());
+  EXPECT_TRUE(body.contains("INFO build step"));
+  EXPECT_TRUE(body.contains("WARN finished"));
+  EXPECT_TRUE(body.contains(QStringLiteral("attachments/") + id));
+  EXPECT_FALSE(body.contains("missing-artifact"));
+  QFile state(dataFile());
+  ASSERT_TRUE(state.open(QIODevice::ReadOnly));
+  ASSERT_LT(state.size(), 1024 * 1024);
+  EXPECT_FALSE(state.readAll().contains("missing-artifact"));
+  QFile original(app.attachmentPath(id));
+  ASSERT_TRUE(original.open(QIODevice::ReadOnly));
+  ASSERT_EQ(original.size(), size);
+  QCryptographicHash saved(QCryptographicHash::Sha256);
+  ASSERT_TRUE(saved.addData(&original));
+  EXPECT_EQ(saved.result(), digest.result());
+
+  QEventLoop loop;
+  QTimer timeout;
+  timeout.setSingleShot(true);
+  QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+  QVariantMap page;
+  clock.restart();
+  const auto token = app.openAttachmentSession(id, {{"query", "missing-artifact"}});
+  QObject::connect(&app, &AppController::attachmentPageReady, &loop, [&](const QString& name, const QVariantMap& result) {
+    if(name == token) {
+      page = result;
+      loop.quit();
+    }
+  });
+  timeout.start(full ? 60000 : 15000);
+  loop.exec();
+  const auto searchMs = clock.elapsed();
+  app.closeAttachmentSession(token);
+  ASSERT_TRUE(timeout.isActive());
+  EXPECT_EQ(page.value("language").toString(), QStringLiteral("log"));
+  EXPECT_EQ(page.value("lineCount").toInt(), size / row.size() + 1);
+  EXPECT_EQ(page.value("search").toMap().value("total").toInt(), 1);
+  EXPECT_TRUE(page.value("text").toString().contains("ERROR missing-artifact"));
+  EXPECT_LT(page.value("text").toString().size(), 50000);
+  if(full) {
+    std::printf("terminal log: %lld bytes, capture %lld ms, state %lld bytes, open and search %lld ms\n",
+                static_cast<long long>(size),
+                static_cast<long long>(captureMs),
+                static_cast<long long>(state.size()),
+                static_cast<long long>(searchMs));
+  }
 }
 
 TEST_F(CliHeadlessTest, OpenWindowSerializesCapturesAndAcknowledgesOnlyPersistedNotes) {
@@ -1349,8 +1492,11 @@ TEST_F(CliHeadlessTest, AddToAnotherProfileLeavesTheActiveOne) {
     const Response resp = execute(c, r, QDateTime::currentDateTime());
     EXPECT_EQ(resp.exitCode, kExitOk) << qPrintable(resp.err);
     EXPECT_EQ(c.activeProfileId(), active);
-    r.profile = QStringLiteral("nowhere");
-    EXPECT_EQ(execute(c, r, QDateTime::currentDateTime()).exitCode, kExitNotFound);
+    r.profile = QStringLiteral("private-profile");
+    const auto missing = execute(c, r, QDateTime::currentDateTime());
+    EXPECT_EQ(missing.exitCode, kExitNotFound);
+    EXPECT_FALSE(missing.err.contains(r.profile));
+    EXPECT_TRUE(missing.err.contains("--profile"));
     c.flushSave();
   }
   const Snapshot s = reload();
@@ -1386,7 +1532,9 @@ TEST_F(CliHeadlessTest, AddFollowsAPlusProfileInTheText) {
     r.profile = active;
     resp = execute(c, r, QDateTime::currentDateTime());
     EXPECT_EQ(resp.exitCode, kExitOk) << qPrintable(resp.err);
-    EXPECT_TRUE(resp.err.contains(QStringLiteral("+Globex not followed"))) << qPrintable(resp.err);
+    EXPECT_TRUE(resp.err.contains(QStringLiteral("--profile"))) << qPrintable(resp.err);
+    EXPECT_FALSE(resp.err.contains(QStringLiteral("Globex")));
+    EXPECT_FALSE(resp.err.contains(c.activeProfileId()));
     c.flushSave();
   }
   const Snapshot s = reload();
@@ -1466,6 +1614,11 @@ TEST_F(CliDamagedStateTest, AddAndDoneRefuseAndTouchNothing) {
   EXPECT_EQ(added.exitCode, kExitData);
   EXPECT_TRUE(added.err.contains(QStringLiteral("damaged"))) << qPrintable(added.err);
   EXPECT_TRUE(added.err.contains(QStringLiteral("open Tabless"))) << qPrintable(added.err);
+  EXPECT_FALSE(added.err.contains(QDir::toNativeSeparators(heap::paths::dataDir())));
+  QString reason;
+  EXPECT_FALSE(readSnapshot(&reason).has_value());
+  EXPECT_TRUE(reason.contains("damaged"));
+  EXPECT_FALSE(reason.contains(QDir::toNativeSeparators(heap::paths::dataDir())));
   EXPECT_EQ(dataDirListing(), before);
 
   Request done;
@@ -1584,8 +1737,9 @@ TEST(CliPlanVerbs, DotIsTheTaskOfTheBranch) {
   EXPECT_EQ(s.profiles.at(hit.profile).tasks.at(hit.task).id, QStringLiteral("APP-2"));
   EXPECT_FALSE(resolveTaskArg(s, QStringLiteral("."), QString(), &why).found());
   EXPECT_TRUE(why.contains(QStringLiteral("git branch")));
-  EXPECT_FALSE(resolveTaskArg(s, QStringLiteral("."), QStringLiteral("main"), &why).found());
-  EXPECT_TRUE(why.contains(QStringLiteral("main")));
+  EXPECT_FALSE(resolveTaskArg(s, QStringLiteral("."), QStringLiteral("private-branch"), &why).found());
+  EXPECT_TRUE(why.contains(QStringLiteral("current branch")));
+  EXPECT_FALSE(why.contains(QStringLiteral("private-branch")));
   EXPECT_TRUE(resolveTaskArg(s, QStringLiteral("home-1"), QString(), &why).found());
 }
 
@@ -1751,7 +1905,10 @@ TEST_F(CliHeadlessTest, SchedDueEstSomedayChangeTheTask) {
 
     r.verb = Verb::Sched;
     r.value = QStringLiteral("tomorrow or never");  // words left over: refused, nothing guessed
-    EXPECT_EQ(execute(c, r, now).exitCode, kExitUsage);
+    const auto invalid = execute(c, r, now);
+    EXPECT_EQ(invalid.exitCode, kExitUsage);
+    EXPECT_FALSE(invalid.err.contains(r.value));
+    EXPECT_TRUE(invalid.err.contains("date"));
 
     r.verb = Verb::Someday;
     r.value.clear();
@@ -1798,7 +1955,8 @@ TEST_F(CliHeadlessTest, DotFollowsTheBranchAndNoneClears) {
   r.branch = QStringLiteral("main");
   const Response miss = execute(c, r, now);
   EXPECT_EQ(miss.exitCode, kExitNotFound);
-  EXPECT_TRUE(miss.err.contains(QStringLiteral("main"))) << qPrintable(miss.err);
+  EXPECT_TRUE(miss.err.contains(QStringLiteral("--profile"))) << qPrintable(miss.err);
+  EXPECT_FALSE(miss.err.contains(r.branch));
 
   r.verb = Verb::Someday;
   r.taskId = QStringLiteral("TASK-1");
@@ -1851,11 +2009,66 @@ TEST_F(CliHeadlessTest, SyncRepliesOnlyAfterTheWorkerAndSaveFinish) {
   EXPECT_FALSE(result.out.contains(remote));
   EXPECT_TRUE(c.gitSyncStatus().value("needsReview").toBool());
   EXPECT_EQ(QProcess::execute(git, {"--git-dir", remote, "rev-list", "--all", "--max-count=1"}), 0);
-  c.setGitSyncRemote(QDir(tmp.path()).filePath("missing.git"));
+  c.setGitSyncRemote(QDir(tmp.path()).filePath("private-missing.git"));
   const auto failed = execute(c, sync.request, now);
   EXPECT_EQ(failed.exitCode, kExitData);
   EXPECT_FALSE(failed.err.isEmpty());
+  const auto error = QJsonDocument::fromJson(failed.out.toUtf8()).object().value("error").toString();
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_TRUE(failed.err.contains(error));
+  EXPECT_FALSE((failed.err + failed.out).contains("private-missing"));
+  EXPECT_FALSE((failed.err + failed.out).contains(tmp.path()));
   EXPECT_FALSE(c.gitSyncStatus().value("syncing").toBool());
+}
+
+TEST_F(CliHeadlessTest, SyncErrorsNeverQuoteFilesFromTheRemote) {
+  const QString git = QStandardPaths::findExecutable("git");
+  if(git.isEmpty()) {
+    GTEST_SKIP() << "git not found on PATH";
+  }
+  const QTemporaryDir remote;
+  ASSERT_TRUE(remote.isValid());
+  ASSERT_EQ(QProcess::execute(git, {"-c", "init.defaultBranch=main", "init", "--quiet", remote.path()}), 0);
+  ASSERT_TRUE(QDir(remote.path()).mkdir("profiles"));
+  // A missing event list would stop validation before the private path is read.
+  QFile events(remote.filePath("events.json"));
+  ASSERT_TRUE(events.open(QIODevice::WriteOnly));
+  const auto content = heap::sync::SyncSerializer::serializeEvents({});
+  ASSERT_EQ(events.write(content), content.size());
+  events.close();
+  QFile invalid(remote.filePath("profiles/private-project.json"));
+  ASSERT_TRUE(invalid.open(QIODevice::WriteOnly));
+  ASSERT_GT(invalid.write("invalid profile"), 0);
+  invalid.close();
+  ASSERT_EQ(QProcess::execute(git, {"-C", remote.path(), "add", "profiles", "events.json"}), 0);
+  ASSERT_EQ(QProcess::execute(git,
+                              {"-C",
+                               remote.path(),
+                               "-c",
+                               "user.name=Test",
+                               "-c",
+                               "user.email=test@example.invalid",
+                               "-c",
+                               "commit.gpgSign=false",
+                               "commit",
+                               "--quiet",
+                               "-m",
+                               "malformed fixture"}),
+            0);
+
+  AppController c;
+  c.setGitSyncRemote(remote.path());
+  const auto parsed = parseArgs({"sync", "--all-profiles", "--json"});
+  ASSERT_TRUE(parsed.ok);
+  const Response result = execute(c, parsed.request, QDateTime::currentDateTime());
+  EXPECT_EQ(result.exitCode, kExitData);
+  const auto fields = QJsonDocument::fromJson(result.out.toUtf8()).object();
+  EXPECT_FALSE(fields.value("ok").toBool(true));
+  const auto error = fields.value("error").toString();
+  EXPECT_TRUE(error.contains("Invalid profile"));
+  EXPECT_TRUE(result.err.contains(error));
+  EXPECT_FALSE((result.err + result.out).contains("private-project"));
+  EXPECT_FALSE((result.err + result.out).contains(remote.path()));
 }
 
 TEST_F(CliHeadlessTest, AllProfilesNeverGrantsFileAccessAndTurningItOffRetainsBothCopies) {

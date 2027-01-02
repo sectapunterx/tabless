@@ -78,8 +78,7 @@ Rectangle {
     // back while one is, or Down moved the board cursor under the menu.
     // `visible`, not `opened`: opened only turns true once the fade-in ends,
     // and a key pressed during it would still reach the board.
-    readonly property CiPopover ciPopup: ciPopLoader.item as CiPopover
-    readonly property bool menuOpen: menuHost.menuOpen || (!!card.ciPopup && card.ciPopup.visible)
+    readonly property bool menuOpen: menuHost.menuOpen || ciPopLoader.showing
     readonly property bool _done: !!(card.task && AppController.statusCategory(card.task.status) === "done")
     signal clicked()
     signal parentRequested(bool open)
@@ -98,11 +97,7 @@ Rectangle {
 
     // The CI popover under the card (dogfood 2026-10-22): a click on the
     // chip or the board's key. Made on first use, as the menus are.
-    Loader {
-        id: ciPopLoader
-        active: false
-        sourceComponent: CiPopover {}
-    }
+    CiPopoverHost { id: ciPopLoader }
     // Whether a point of the card (its own coordinates) is on the CI chip.
     function _onCiChip(x, y) {
         if (mrDots.visible && mrDots.showCi && mrDots.ci) {
@@ -110,16 +105,14 @@ Rectangle {
             const pad = Theme.spXs;
             if (m.x >= -pad && m.y >= -pad && m.x <= mrDots.width + pad && m.y <= mrDots.height + pad) return true;
         }
-        if (!ciChip.visible) return false;
-        const p = ciChip.mapFromItem(card, x, y);
-        return p.x >= 0 && p.y >= 0 && p.x <= ciChip.width && p.y <= ciChip.height;
+        const chip = card._ciChip;
+        if (!chip || !chip.visible) return false;
+        const p = chip.mapFromItem(card, x, y);
+        return p.x >= 0 && p.y >= 0 && p.x <= chip.width && p.y <= chip.height;
     }
     function openCi() {
         if (card._ciDot.length === 0 || card.taskId.length === 0) return false;
-        ciPopLoader.active = true;
-        if (!card.ciPopup) return false;
-        card.ciPopup.openAt(card, card.taskId);
-        return true;
+        return ciPopLoader.openAt(card, card.taskId);
     }
 
     // Here vs tracker, field by field (APP-163). Made on first use: a board of
@@ -228,26 +221,29 @@ Rectangle {
     Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
     // Outside the tracker's filter: a dashed edge, "only yours" (R2-034).
-    Shape {
-        objectName: "tc-dashed"
+    Loader {
         anchors.fill: parent
-        visible: markT.outOfScope && !card._dragging
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeColor: Theme.borderStrong
-            strokeWidth: 1
-            strokeStyle: ShapePath.DashLine
-            dashPattern: [3, 3]
-            fillColor: "transparent"
-            startX: card.radius; startY: 0.5
-            PathLine { x: card.width - card.radius; y: 0.5 }
-            PathArc { x: card.width - 0.5; y: card.radius; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
-            PathLine { x: card.width - 0.5; y: card.height - card.radius }
-            PathArc { x: card.width - card.radius; y: card.height - 0.5; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
-            PathLine { x: card.radius; y: card.height - 0.5 }
-            PathArc { x: 0.5; y: card.height - card.radius; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
-            PathLine { x: 0.5; y: card.radius }
-            PathArc { x: card.radius; y: 0.5; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
+        active: markT.outOfScope
+        visible: !card._dragging
+        sourceComponent: Shape {
+            objectName: "tc-dashed"
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: Theme.borderStrong
+                strokeWidth: 1
+                strokeStyle: ShapePath.DashLine
+                dashPattern: [3, 3]
+                fillColor: "transparent"
+                startX: card.radius; startY: 0.5
+                PathLine { x: card.width - card.radius; y: 0.5 }
+                PathArc { x: card.width - 0.5; y: card.radius; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
+                PathLine { x: card.width - 0.5; y: card.height - card.radius }
+                PathArc { x: card.width - card.radius; y: card.height - 0.5; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
+                PathLine { x: card.radius; y: card.height - 0.5 }
+                PathArc { x: 0.5; y: card.height - card.radius; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
+                PathLine { x: 0.5; y: card.radius }
+                PathArc { x: card.radius; y: 0.5; radiusX: card.radius - 0.5; radiusY: card.radius - 0.5 }
+            }
         }
     }
 
@@ -343,7 +339,7 @@ Rectangle {
         }
         if (mrDots.ciText || mrDots.mergeText)
             parts.push([mrDots.ciText, mrDots.mergeText].filter(s => s.length > 0).join(" · "));
-        if (moveChip.visible && moveChip.tip.length > 0) parts.push(moveChip.tip);
+        if (card._facts && card._facts.moveHint) parts.push(card._facts.moveHint);
         const labels = card.task.labels || [];
         if (labels.length > 2) parts.push(labels.slice(2).map(l => l.id).join(", "));
         if (localMarks.tip.length > 0) parts.push(localMarks.tip);
@@ -489,7 +485,7 @@ Rectangle {
         return "";
     }
     readonly property string _excerpt: MdPlain.plain(card._excerptLine, 160).trim()
-    readonly property string _excerptHtml: card._excerpt.length > 0
+    readonly property string _excerptHtml: card._excerpt.length > 0 && (card.detailsOpen || card._restLine === "excerpt")
         ? MdPlain.inlineHtml(card._excerptLine, 160, { code: Theme.accent, link: Theme.accent, mono: Theme.fontMono }) : ""
     readonly property var _cl: (card.task && card.task.checklist) ? card.task.checklist : ({})
     readonly property bool _timing: !!(card.task && card.task.isTiming)
@@ -512,41 +508,17 @@ Rectangle {
     readonly property string _ciDot: mrDots.ci.length > 0 ? mrDots.ci
         : card._mrCandidate ? ""
         : card._ci === "success" ? "passed" : card._ci
-    // ciOf: the failed job's name, n/m, an old push's word. Only under the
-    // cursor or with the popover open.
-    readonly property var _ciMore: card._ciDot.length > 0 && card.taskId.length > 0
-        && (card.detailsOpen || (!!card.ciPopup && card.ciPopup.visible)) && AppController.mrRevision >= 0
-        ? AppController.ciOf(card.taskId) : ({})
-    readonly property string _ciChipText: {
-        const d = card._ciDot, c = card._ciMore;
-        const word = (s) => s === "failed" ? "CI" + (String(c.firstFailed || "").length > 0 ? " · " + c.firstFailed : "")
-            : s === "passed" || s === "success" ? I18n.t("ci.chip.passed")
-            : s === "running" ? I18n.t("ci.state.running") + ((c.total || 0) > 0 ? " " + (c.done || 0) + "/" + c.total : "")
-            : s === "canceled" ? I18n.t("ci.state.canceled")
-            : "";
-        if (d === "unknown") {
-            // What the run of the push before said: "CI идёт 4/7 · старый пуш".
-            const was = String(c.staleState || "");
-            const old = was === "failed" ? I18n.t("ci.state.failed") : word(was);
-            return old.length > 0 ? I18n.t("ci.chip.stale").arg(old) : I18n.t("mr.ci.unknown");
-        }
-        return word(d);
-    }
     // A card that is, or carries, a merge / pull request: only these look
     // their dots up.
-    readonly property bool _mrCandidate: (card.task ? String(card.task.prState || "") : "").length > 0
+    readonly property string _prState: card.task ? String(card.task.prState || "") : ""
+    readonly property bool _mrCandidate: card._prState.length > 0
         || (card._isTicket && !!card._ticket.details
             && (card._ticket.details.kind === "mr" || card._ticket.details.kind === "pr"))
     readonly property var _mr: mrDots.mr
-    readonly property var _mrWaiting: card._mr.waiting || []
-    readonly property var _mrApproved: card._mr.approved || []
-    // How long the request has been open, for "ждём: … · 2 дня".
-    readonly property int _mrDays: {
-        const s = card._mr.since;
-        if (!s || !s.getTime || isNaN(s.getTime())) return 0;
-        return Math.max(0, -TaskDates.daysFrom(s, AppController.today));
-    }
-    readonly property bool _hasFacts: schedMore.label.length > 0 || prT.prState.length > 0 || card._ci.length > 0
+    readonly property string _scheduleMore: foot.metadata ? foot.metadata.more : ""
+    readonly property CardFacts _facts: factsLoader.item as CardFacts
+    readonly property Item _ciChip: card._facts ? card._facts.ciAction : null
+    readonly property bool _hasFacts: card._scheduleMore.length > 0 || card._prState.length > 0 || card._ci.length > 0
         || (!card._timing && card._tracked > 0)
         || !!(card.task && card.task.recurrence && String(card.task.recurrence).length > 0)
         || (card._isTicket && (card._ticket.commentCount || 0) > 0)
@@ -672,36 +644,39 @@ Rectangle {
         }
         }
 
-        Text {
-            id: step
-            objectName: "tc-plan-step"
+        Loader {
             Layout.fillWidth: true
-            visible: card._showStep
-            textFormat: Text.PlainText
-            text: (card._cl.nextId ? "" : "→  ") + String(card._cl.next || "")
-            leftPadding: stepMark.visible ? stepMark.width + Theme.spSm : 0
-            ChecklistMark {
-                id: stepMark
-                visible: !!card._cl.nextId && step.visible
-                size: Theme.fsSm
-                anchors.left: parent.left
-                y: (step.font.pixelSize - height) / 2 + Theme.sp2xs
-            }
-            wrapMode: Text.Wrap
-            maximumLineCount: card.width < Theme.px(220) ? 3 : 2
-            elide: Text.ElideRight
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-            color: stepClick.hovered ? Theme.text : Theme.textMuted
-            lineHeightMode: Text.FixedHeight
-            lineHeight: Math.round(font.pixelSize * 1.35)
-            ClickArea {
-                id: stepClick
-                enabled: step.visible && !!card._cl.nextId
-                visible: enabled
-                label: I18n.t("local.card.completeStep").arg(String(card._cl.next || ""))
-                tip: label
-                onActivated: AppController.toggleChecklistItem(card.taskId, card._cl.nextId)
+            active: card._showStep
+            visible: active
+            sourceComponent: Text {
+                id: step
+                objectName: "tc-plan-step"
+                textFormat: Text.PlainText
+                text: (card._cl.nextId ? "" : "→  ") + String(card._cl.next || "")
+                leftPadding: stepMark.visible ? stepMark.width + Theme.spSm : 0
+                ChecklistMark {
+                    id: stepMark
+                    visible: !!card._cl.nextId && step.visible
+                    size: Theme.fsSm
+                    anchors.left: parent.left
+                    y: (step.font.pixelSize - height) / 2 + Theme.sp2xs
+                }
+                wrapMode: Text.Wrap
+                maximumLineCount: card.width < Theme.px(220) ? 3 : 2
+                elide: Text.ElideRight
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                color: stepClick.hovered ? Theme.text : Theme.textMuted
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Math.round(font.pixelSize * 1.35)
+                ClickArea {
+                    id: stepClick
+                    enabled: step.visible && !!card._cl.nextId
+                    visible: enabled
+                    label: I18n.t("local.card.completeStep").arg(String(card._cl.next || ""))
+                    tip: label
+                    onActivated: AppController.toggleChecklistItem(card.taskId, card._cl.nextId)
+                }
             }
         }
 
@@ -718,10 +693,8 @@ Rectangle {
             readonly property bool hasKey: Workspace.cardField("key") && !!keyT.fullKey
             readonly property bool hasPriority: Workspace.cardField("priority") && Theme.priorityShown(priT.pri)
             readonly property bool hasSource: hasKey || hasPriority || card._inlineEffort
-            readonly property bool hasDue: Workspace.cardField("due") && dueT.dlText.length > 0
-            readonly property bool hasOther: (Workspace.cardField("timer") && card._timing)
-                || (!!card.task && !!card.task.recurrence && !card.detailsOpen) || progressRow.shown
-            readonly property bool hasMeta: hasDue || schedT.label.length > 0 || hasOther
+            readonly property CardMeta metadata: dates.item as CardMeta
+            readonly property bool hasMeta: !!metadata && metadata.hasMeta
             readonly property int baseSourceWidth: Math.ceil((hasKey ? keyT.implicitWidth : 0)
                 + (providerIcon.visible ? providerIcon.implicitWidth + sourceRow.spacing : 0)
                 + (issueIcon.visible ? issueIcon.implicitWidth + sourceRow.spacing : 0)
@@ -729,9 +702,8 @@ Rectangle {
             readonly property int sourceWidth: baseSourceWidth + (card._inlineEffort ? Math.ceil(effortSize.advanceWidth) + sourceRow.spacing : 0)
             // A paired row includes a leading spacer, then the date icon and
             // the caption. Count both gaps so the clock never disappears.
-            readonly property int dateWidth: Math.ceil(hasDue ? dueShort.advanceWidth : schedShort.advanceWidth)
-                + Theme.fsSm + 2 * Theme.spSm + 3
-            readonly property bool paired: hasSource && hasMeta && !hasOther && !card._sameDates
+            readonly property int dateWidth: metadata ? metadata.dateWidth : 0
+            readonly property bool paired: hasSource && !!metadata && metadata.hasMeta && !metadata.hasOther && !card._sameDates
                 && contentCol.width >= sourceWidth + columnSpacing + dateWidth
             // The separator belongs to the step, not to ordinary metadata.
             Rectangle {
@@ -814,13 +786,28 @@ Rectangle {
                     font.weight: loud ? Theme.fwTitle : Theme.fwBody
                 }
             }
-            RowLayout {
+            Loader {
+                id: dates
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                visible: foot.hasMeta
+                active: card._timing || !!card.task?.recurrence || card._subs.length > 0
+                    || (card._isTicket && card._cl.total > 0)
+                    || !!(card.task?.deadline?.getTime && !isNaN(card.task.deadline.getTime()))
+                    || !!(card.task?.scheduledAt?.getTime && !isNaN(card.task.scheduledAt.getTime()))
+                sourceComponent: CardMeta {}
+            }
+            component CardMeta: RowLayout {
                 id: dateRow
                 objectName: "tc-meta"
-                Layout.fillWidth: true
                 spacing: Theme.spSm
-                visible: foot.hasMeta
-                Layout.minimumWidth: 0
+                readonly property bool hasDue: Workspace.cardField("due") && dueT.dlText.length > 0
+                readonly property bool hasOther: (Workspace.cardField("timer") && card._timing)
+                    || (!!card.task && !!card.task.recurrence && !card.detailsOpen) || progressRow.shown
+                readonly property bool hasMeta: hasDue || schedT.label.length > 0 || hasOther
+                readonly property int dateWidth: Math.ceil(hasDue ? dueShort.advanceWidth : schedShort.advanceWidth)
+                    + Theme.fsSm + 2 * Theme.spSm + 3
+                readonly property string more: dueT.visible && !card._sameDates ? schedT.caption : ""
                 Item { Layout.fillWidth: true; visible: foot.paired }
                 Icon {
                     visible: dueBox.visible || schedBox.visible
@@ -1029,46 +1016,56 @@ Rectangle {
         }
 
         // Keep the child title in the same position as every other title.
-        Rectangle {
+        Loader {
             id: parentLink
-            objectName: "tc-parent"
+            active: card._parentKey.length > 0
+            visible: active
             Layout.fillWidth: true
-            implicitHeight: relationText.implicitHeight + 2 * Theme.sp2xs
-            visible: card._parentKey.length > 0
-            radius: Theme.radiusSm
-            color: parentClick.hovered ? Theme.accentSoft : "transparent"
-            Icon {
-                name: "parent-task"
-                size: Theme.fsSm
-                color: Theme.accentStrong
-                y: Theme.sp2xs
-            }
-            Text {
-                id: relationText
-                objectName: "tc-relation"
-                anchors.left: parent.left
-                anchors.leftMargin: Theme.fsSm + Theme.spXs
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: card._parentKey + (card._parentTitle ? " · " + card._parentTitle : "")
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                maximumLineCount: card.slim ? 3 : 2
-                elide: Text.ElideRight
-                color: parentClick.hovered ? Theme.accentStrong : Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-            }
-            ClickArea {
-                id: parentClick
-                objectName: "tc-parent-link"
-                enabled: parentLink.visible
-                label: I18n.t("relations.partOf.inline") + " " + relationText.text
-                tip: relationText.text + "\n" + I18n.t("board.parentHint")
-                onActivated: card.parentRequested(false)
-                onDoubleActivated: card.parentRequested(true)
-                Keys.onReturnPressed: (event) => { if (!event.isAutoRepeat) card.parentRequested(true); }
-                Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) card.parentRequested(true); }
+            sourceComponent: Rectangle {
+                objectName: "tc-parent"
+                implicitHeight: relationText.implicitHeight + 2 * Theme.sp2xs
+                radius: Theme.radiusSm
+                color: parentClick.hovered ? Theme.accentSoft : "transparent"
+                Icon {
+                    name: "parent-task"
+                    size: Theme.fsSm
+                    color: Theme.accentStrong
+                    y: Theme.sp2xs
+                }
+                Text {
+                    id: relationText
+                    objectName: "tc-relation"
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.fsSm + Theme.spXs
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: card._parentKey + (card._parentTitle ? " · " + card._parentTitle : "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    maximumLineCount: card.slim ? 3 : 2
+                    elide: Text.ElideRight
+                    color: parentClick.hovered ? Theme.accentStrong : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                }
+                ClickArea {
+                    id: parentClick
+                    objectName: "tc-parent-link"
+                    enabled: parentLink.visible
+                    label: I18n.t("relations.partOf.inline") + " " + relationText.text
+                    tip: relationText.text + "\n" + I18n.t("board.parentHint")
+                    onActivated: card.parentRequested(false)
+                    onDoubleActivated: card.parentRequested(true)
+                    returnActivates: false
+                    Keys.onReturnPressed: (event) => {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat) card.parentRequested(true);
+                    }
+                    Keys.onEnterPressed: (event) => {
+                        event.accepted = true;
+                        if (!event.isAutoRepeat) card.parentRequested(true);
+                    }
+                }
             }
         }
 
@@ -1207,13 +1204,52 @@ Rectangle {
                     task: card.task
                 }
 
-                // The quieter facts. Flow, not a row: on a narrow column the
-                // line wraps instead of pushing facts out past the card's edge.
-                Flow {
-                    id: metaFlow
+                // The detail rows are expensive even when hidden. Create them
+                // on the first keyboard preview, explicit expansion or failed CI.
+                // Keep a visited row warm while moving the cursor up and down.
+                Loader {
+                    id: factsLoader
                     Layout.fillWidth: true
+                    active: false
+                    readonly property bool requested: card.detailsOpen || card._restLine === "failed"
+                    onRequestedChanged: if (factsLoader.requested) factsLoader.active = true
                     visible: card.detailsOpen ? card._hasFacts : card._restLine === "failed"
+                    sourceComponent: CardFacts {}
+                }
+                component CardFacts: Flow {
+                    id: metaFlow
+                    readonly property alias ciAction: ciChip
+                    readonly property string moveHint: moveChip.visible ? moveChip.tip : ""
                     spacing: Theme.spLg
+
+                    // ciOf: the failed job's name, n/m, an old push's word. Only under the
+                    // cursor or with the popover open.
+                    readonly property var _ciMore: card._ciDot.length > 0 && card.taskId.length > 0
+                        && (card.detailsOpen || ciPopLoader.showing) && AppController.mrRevision >= 0
+                        ? AppController.ciOf(card.taskId) : ({})
+                    readonly property string _ciChipText: {
+                        const d = card._ciDot, c = metaFlow._ciMore;
+                        const word = (s) => s === "failed" ? "CI" + (String(c.firstFailed || "").length > 0 ? " · " + c.firstFailed : "")
+                            : s === "passed" || s === "success" ? I18n.t("ci.chip.passed")
+                            : s === "running" ? I18n.t("ci.state.running") + ((c.total || 0) > 0 ? " " + (c.done || 0) + "/" + c.total : "")
+                            : s === "canceled" ? I18n.t("ci.state.canceled")
+                            : "";
+                        if (d === "unknown") {
+                            // What the run of the push before said: "CI идёт 4/7 · старый пуш".
+                            const was = String(c.staleState || "");
+                            const old = was === "failed" ? I18n.t("ci.state.failed") : word(was);
+                            return old.length > 0 ? I18n.t("ci.chip.stale").arg(old) : I18n.t("mr.ci.unknown");
+                        }
+                        return word(d);
+                    }
+                    readonly property var _mrWaiting: card._mr.waiting || []
+                    readonly property var _mrApproved: card._mr.approved || []
+                    // How long the request has been open, for "ждём: … · 2 дня".
+                    readonly property int _mrDays: {
+                        const s = card._mr.since;
+                        if (!s || !s.getTime || isNaN(s.getTime())) return 0;
+                        return Math.max(0, -TaskDates.daysFrom(s, AppController.today));
+                    }
 
                     // Provider badge: which tracker this card mirrors
                     // (HEAP-117), muted like the rest.
@@ -1238,7 +1274,7 @@ Rectangle {
                     Text {
                         id: schedMore
                         objectName: "tc-scheduled-more"
-                        readonly property string label: dueT.visible && !card._sameDates ? schedT.caption : ""
+                        readonly property string label: card._scheduleMore
                         visible: label.length > 0 && card.detailsOpen
                         textFormat: Text.PlainText
                         text: label
@@ -1287,19 +1323,19 @@ Rectangle {
                     Text {
                         id: prT
                         objectName: "tc-pr"
-                        readonly property string prState: card.task ? String(card.task.prState || "") : ""
+                        readonly property string prState: card._prState
                         readonly property string ref: {
                             const r = String(card._mr.ref || "");
                             if (r.length > 0) return r;
                             const n = card.task ? (card.task.prNumber || 0) : 0;
                             return n > 0 ? "#" + n : "";
                         }
-                        readonly property string state: String(card._mr.state || prT.prState)
+                        readonly property string reviewState: String(card._mr.state || prT.prState)
                         // "!481" once: the key line already says it on an
                         // MR card; then only merged / closed is left to say.
                         readonly property bool refShown: prT.ref.length > 0 && keyT.fullKey === prT.ref
-                        readonly property string stateText: prT.state === "merged" || prT.state === "closed"
-                                                            ? I18n.t("mr.state." + prT.state) : ""
+                        readonly property string stateText: prT.reviewState === "merged" || prT.reviewState === "closed"
+                                                            ? I18n.t("mr.state." + prT.reviewState) : ""
                         visible: Workspace.cardField("branchPr") && card.detailsOpen && text.length > 0
                         text: prT.ref.length === 0 ? ""
                             : prT.refShown ? prT.stateText
@@ -1349,7 +1385,7 @@ Rectangle {
                             Text {
                                 id: ciT
                                 objectName: "tc-ci"
-                                text: card._ciDot === "failed" && !card.detailsOpen ? I18n.t("ci.state.failed") : card._ciChipText
+                                text: card._ciDot === "failed" && !card.detailsOpen ? I18n.t("ci.state.failed") : metaFlow._ciChipText
                                 width: Math.max(0, Math.min(implicitWidth, metaFlow.width - 2 * Theme.spXs
                                     - (failedMark.visible ? failedMark.width + ciRow.spacing : 0)))
                                 elide: Text.ElideRight
@@ -1375,7 +1411,7 @@ Rectangle {
                     Text {
                         objectName: "tc-mr-merge"
                         visible: Workspace.cardField("branchPr") && card.detailsOpen && text.length > 0
-                        text: mrDots.merge === "waiting" && !card._mr.draft && mrWho.visible && card._mrWaiting.length > 0
+                        text: mrDots.merge === "waiting" && !card._mr.draft && mrWho.visible && metaFlow._mrWaiting.length > 0
                               ? "" : mrDots.mergeText
                         textFormat: Text.PlainText
                         color: Theme.textMuted
@@ -1389,10 +1425,10 @@ Rectangle {
                         id: mrWho
                         objectName: "tc-mr-who"
                         visible: card.detailsOpen && AppController.showWhoseMove && text.length > 0
-                        text: card._mrWaiting.length > 0
-                              ? I18n.t("mr.waiting").arg(card._mrWaiting.join(", "))
-                                + (card._mrDays > 0 ? " · " + I18n.count(card._mrDays, "mr.days") : "")
-                              : card._mrApproved.length > 0 ? I18n.t("mr.approved").arg(card._mrApproved.join(", ")) : ""
+                        text: metaFlow._mrWaiting.length > 0
+                              ? I18n.t("mr.waiting").arg(metaFlow._mrWaiting.join(", "))
+                                + (metaFlow._mrDays > 0 ? " · " + I18n.count(metaFlow._mrDays, "mr.days") : "")
+                              : metaFlow._mrApproved.length > 0 ? I18n.t("mr.approved").arg(metaFlow._mrApproved.join(", ")) : ""
                         textFormat: Text.PlainText
                         color: Theme.textMuted
                         font.family: Theme.fontUi
@@ -1423,8 +1459,8 @@ Rectangle {
                     // list (task.pingReviewers), whichever it is bound to.
                     Text {
                         objectName: "tc-mr-ping-hint"
-                        readonly property string key: card._mrWaiting.length > 0 ? I18n.shortcut("task.pingReviewers") : ""
-                        visible: mrWho.visible && card._mrWaiting.length > 0 && key.length > 0
+                        readonly property string key: metaFlow._mrWaiting.length > 0 ? I18n.shortcut("task.pingReviewers") : ""
+                        visible: mrWho.visible && metaFlow._mrWaiting.length > 0 && key.length > 0
                         text: I18n.t("mr.pingHint").arg(key)
                         textFormat: Text.PlainText
                         color: Theme.textDim
@@ -1548,17 +1584,22 @@ Rectangle {
             Layout.minimumWidth: 0
             spacing: Theme.spSm
             visible: !!card._waitLabel || (card._showEffort && !card._inlineEffort)
-            DependencyCaption {
+            // A linked card has its hit target before the first Alt preview.
+            // Cards without links need no text metrics, icon or focus stop.
+            Loader {
                 id: dependencyTag
-                visible: !!card._waitLabel
+                active: !!card._waitLabel
+                visible: active
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                summary: card._dependency
-                step: card.dependencyStep
-                contextLabel: card.dependencyCaption
-                preview: card.dependencyPreview
-                ink: card._relationInk
-                onActivated: card.dependencyRequested()
+                sourceComponent: DependencyCaption {
+                    summary: card._dependency
+                    step: card.dependencyStep
+                    contextLabel: card.dependencyCaption
+                    preview: card.dependencyPreview
+                    ink: card._relationInk
+                    onActivated: card.dependencyRequested()
+                }
             }
             EffortCaption {
                 objectName: "tc-effort"
@@ -1752,9 +1793,11 @@ Rectangle {
         objectName: "tc-quick-actions"
         z: 10
         readonly property bool editable: !card._isArchived && !card._statusLocked
-        readonly property bool shown: (card.hovered || qaDetailsCA.keyboardFocused || qaTimerCA.keyboardFocused
-                                      || qaDoneCA.keyboardFocused) && !card.menuOpen
-        readonly property bool available: card.taskId.length > 0 && (quickActionsPill.editable || card._hasDetails)
+        readonly property QuickButtons buttons: actionButtons.item as QuickButtons
+        readonly property bool shown: (card.hovered || (!!buttons && buttons.inUse)) && !card.menuOpen
+        readonly property int actionSize: Theme.px(20)
+        readonly property int actionCount: (editable ? 2 : 0) + (card._hasDetails ? 1 : 0)
+        readonly property bool available: card.taskId.length > 0 && actionCount > 0
         visible: !card._dragging && !card.dependencyPicking && !card.dependencyPreview && available
         opacity: quickActionsPill.shown ? 1 : 0
         enabled: quickActionsPill.shown
@@ -1763,21 +1806,31 @@ Rectangle {
         anchors.topMargin: Math.max(Theme.spXs, Math.min(card.cardPadding - Theme.spXs, (card.height - implicitHeight) / 2))
         anchors.rightMargin: Theme.spXs
         implicitWidth: Theme.px(24)
-        implicitHeight: qaRow.implicitHeight + 2 * Theme.sp2xs
+        // Reserve the space before hover so that neither the card nor its hit targets jump.
+        implicitHeight: actionCount * (actionSize + Theme.sp2xs) + Theme.sp2xs
         radius: Theme.radiusPill
         color: Theme.panel2
         border.width: 1
         border.color: Theme.borderStrong
 
-        ColumnLayout {
-            id: qaRow
+        Loader {
+            id: actionButtons
             anchors.centerIn: parent
+            active: false
+            // Create on the first interaction, synchronously, and keep the buttons for subsequent clicks.
+            readonly property bool requested: quickActionsPill.visible && (card.hovered || card.activeFocus || card.cursored)
+            onRequestedChanged: if (requested) active = true
+            sourceComponent: QuickButtons {}
+        }
+
+        component QuickButtons: ColumnLayout {
+            readonly property bool inUse: qaDetailsCA.keyboardFocused || qaTimerCA.keyboardFocused || qaDoneCA.keyboardFocused
             spacing: Theme.sp2xs
             Rectangle {
                 objectName: "tc-quick-details"
                 visible: card._hasDetails
-                Layout.preferredWidth: Theme.px(20)
-                Layout.preferredHeight: Theme.px(20)
+                Layout.preferredWidth: quickActionsPill.actionSize
+                Layout.preferredHeight: quickActionsPill.actionSize
                 radius: Theme.px(10)
                 color: qaDetailsCA.hovered ? Theme.panel3 : "transparent"
                 Icon {
@@ -1796,7 +1849,7 @@ Rectangle {
             Rectangle {
                 objectName: "tc-quick-timer"
                 visible: quickActionsPill.editable
-                Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
+                Layout.preferredWidth: quickActionsPill.actionSize; Layout.preferredHeight: quickActionsPill.actionSize
                 radius: Theme.px(10)
                 color: card._timing ? Theme.accentSoft : (qaTimerCA.hovered ? Theme.panel3 : "transparent")
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1818,7 +1871,7 @@ Rectangle {
             Rectangle {
                 objectName: "tc-quick-done"
                 visible: quickActionsPill.editable
-                Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
+                Layout.preferredWidth: quickActionsPill.actionSize; Layout.preferredHeight: quickActionsPill.actionSize
                 radius: Theme.px(10)
                 color: qaDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1861,7 +1914,8 @@ Rectangle {
     }
     // The first red CI on a card (coach mark "ciRed", dogfood 2026-10-22):
     // the chip, its key and the popover with what failed.
-    readonly property bool _ciRed: card.visible && card.detailsOpen && ciChip.visible && card._ciDot === "failed"
+    readonly property bool _ciRed: card.visible && card.detailsOpen && !!card._ciChip
+                                   && card._ciChip.visible && card._ciDot === "failed"
     function _offerCiRed() {
         if (card._ciRed && card.task && !AppController.coachMarkSeen("ciRed"))
             AppController.offerCoachMark("ciRed", { taskId: String(card.task.id || "") });
@@ -1870,7 +1924,7 @@ Rectangle {
     CoachMarkHost {
         markId: "ciRed"
         when: card._coachMine && card._ciRed
-        anchorItem: ciChip
+        anchorItem: card._ciChip
         sourceComponent: CoachMark {
             id: ciMark
             markId: "ciRed"
@@ -1915,7 +1969,7 @@ Rectangle {
     function contextMenu() { return menuHost.contextMenu(); }
     function releaseMenu() {
         menuHost.releaseMenu();
-        if (card.ciPopup) card.ciPopup.close();
+        ciPopLoader.close();
     }
     function openSubMenu(which) { menuHost.openSubMenu(which); }
     function backToMenu(which) { menuHost.backToMenu(which); }

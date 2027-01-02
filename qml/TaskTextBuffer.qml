@@ -13,7 +13,8 @@ MdBlockEditor {
 
     noteType: true
     headingRules: false
-    wikiTargets: AppController.wikiTargets(buffer.source.text, false)
+    wikiTargets: buffer._isRich || !buffer._srcSeen.includes("[[")
+        ? ({}) : AppController.wikiTargets(buffer._srcSeen, false)
     rich: true
     function acceptText(value: string) {
         savedText = value;
@@ -24,8 +25,16 @@ MdBlockEditor {
         buffer.load(value);
         buffer.caretToEnd();
     }
+    // The next open reloads the document from its owning task. Release
+    // the two text documents and their undo data only after a clean save.
+    function releaseSavedText() {
+        if (buffer.dirty || buffer.editor.inputMethodComposing || buffer.rawText !== buffer.savedText
+                || buffer.editor.text !== buffer._srcSeen) return;
+        if (buffer.savedText.length || buffer.editor.canUndo || buffer.editor.canRedo
+                || buffer.source.canUndo || buffer.source.canRedo) buffer.resetText("");
+    }
     function refreshText(value: string) {
-        if (value === savedText || dirty || editor.inputMethodComposing || editor.text !== source.text) return;
+        if (value === savedText || dirty || editor.inputMethodComposing || editor.text !== buffer._srcSeen) return;
         savedText = value;
         if (rawText !== value) buffer.loadAtCaret(value);
     }

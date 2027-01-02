@@ -337,7 +337,7 @@ TestCase {
     }
 
     function test_linked_cards_go_back_in_the_sheet_before_leaving_the_board() {
-        const doc = findChild(tc.win, "task-doc");
+        let doc;
         const cards = ["MOUSE-1", "MOUSE-2", "MOUSE-3"];
         try {
             for (const id of cards) {
@@ -348,6 +348,7 @@ TestCase {
                 verify(AppController.saveTask(t));
             }
             tc.win.openTask(cards[0]);
+            doc = findChild(tc.win, "task-doc");
             tryCompare(doc, "opened", true);
             doc.metaOpen = true;
             doc.full = true;
@@ -368,7 +369,7 @@ TestCase {
             tryCompare(doc, "opened", false);
             compare(AppController.currentView, "board");
         } finally {
-            if (doc.opened) doc.close();
+            if (doc?.opened) doc.close();
             for (const id of cards) AppController.deleteTask(id);
             AppController.clearPendingUndo();
         }

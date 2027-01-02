@@ -111,6 +111,12 @@ QtObject {
         const start = task.startedAt && task.startedAt.getTime ? task.startedAt.getTime() : NaN;
         return base + (Number.isFinite(start) ? Math.max(0, Math.floor((nowMs - start) / 1000)) : 0);
     }
+    function fmtMilliseconds(value: real) : string {
+        const n = Math.max(0, Number(value));
+        const precision = n > 0 && n < 1 ? 2 : n < 100 && !Number.isInteger(n) ? 1 : 0;
+        const text = (n > 0 ? Math.max(n, 0.01) : 0).toLocaleString(locale, "f", precision);
+        return t("diagnostics.ms").arg(n > 0 && n < 0.01 ? "<" + text : text);
+    }
     function fmtElapsed(value: real) : string {
         const s = Math.max(0, Math.floor(value || 0));
         const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);

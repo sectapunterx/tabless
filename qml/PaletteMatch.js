@@ -31,6 +31,18 @@ function _words(s) {
 // exceed `cap`.
 function distance(a, b, cap) {
     if (Math.abs(a.length - b.length) > cap) return cap + 1;
+    // Most partially typed names allow one edit. Only the first mismatch
+    // can consume that edit, so no matrix is needed for this case.
+    if (cap === 1) {
+        var i0 = 0;
+        while (i0 < a.length && a.charAt(i0) === b.charAt(i0)) ++i0;
+        if (a.length !== b.length)
+            return a.slice(i0 + (a.length > b.length ? 1 : 0)) === b.slice(i0 + (b.length > a.length ? 1 : 0)) ? 1 : 2;
+        if (i0 === a.length) return 0;
+        if (a.slice(i0 + 1) === b.slice(i0 + 1)) return 1;
+        return a.charAt(i0) === b.charAt(i0 + 1) && a.charAt(i0 + 1) === b.charAt(i0)
+            && a.slice(i0 + 2) === b.slice(i0 + 2) ? 1 : 2;
+    }
     var prev2 = null, prev = [], cur;
     for (var j = 0; j <= b.length; j++) prev.push(j);
     for (var i = 1; i <= a.length; i++) {
@@ -70,7 +82,7 @@ function _subsequence(q, s) {
 }
 
 // How well one query word lands in `text` (lower-cased) with `words` its words.
-function _wordScore(qw, text, words) {
+function _wordScore(qw, text, words, memo) {
     var best = -1;
     for (var i = 0; i < words.length; i++) {
         var w = words[i];
@@ -85,9 +97,13 @@ function _wordScore(qw, text, words) {
             var cand = words[t];
             // Compare against the word, and against its head when the word is
             // longer (a typo in a prefix: "kubrn" for "kubernetes").
-            var d = distance(qw, cand, budget);
-            if (cand.length > qw.length + budget)
-                d = Math.min(d, distance(qw, cand.slice(0, qw.length), budget));
+            if (cand.length + budget < qw.length) continue;
+            if (cand.length > qw.length + budget) cand = cand.slice(0, qw.length);
+            var d = memo ? memo.get(cand) : undefined;
+            if (d === undefined) {
+                d = distance(qw, cand, budget);
+                if (memo) memo.set(cand, d);
+            }
             if (d <= budget) best = Math.max(best, d === 1 ? 40 : 25);
         }
         if (best >= 0) return best;
@@ -96,19 +112,35 @@ function _wordScore(qw, text, words) {
     return -1;
 }
 
-function score(query, text) {
-    var qws = _words(query);
-    if (qws.length === 0) return 0;
-    var lower = fold(text);
+// Keep prepared labels for the open palette. The query and its word
+// distances live only for a single pass through the candidates.
+function prepareQuery(input) {
+    var lower = fold(input);
     var words = _words(lower);
+    return { lower: lower, words: words, phrase: words.join(" "),
+             memo: words.map(function (w) { return w.length >= 8 ? new Map() : null; }) };
+}
+
+function prepareLabel(input) {
+    var lower = fold(input);
+    return { lower: lower, words: _words(lower) };
+}
+
+function score(query, text) {
+    var prepared = query && query.words ? query : prepareQuery(query);
+    var qws = prepared.words;
+    if (qws.length === 0) return 0;
+    var label = text && text.words ? text : prepareLabel(text);
+    var lower = label.lower;
+    var words = label.words;
     var total = 0;
     for (var i = 0; i < qws.length; i++) {
-        var s = _wordScore(qws[i], lower, words);
+        var s = _wordScore(qws[i], lower, words, prepared.memo[i]);
         if (s < 0) return -1;
         total += s;
     }
     // Words in the order they were typed read as a phrase: a small bonus.
-    if (qws.length > 1 && lower.indexOf(qws.join(" ")) >= 0) total += 15;
+    if (qws.length > 1 && lower.indexOf(prepared.phrase) >= 0) total += 15;
     // Earlier hits rank a little higher.
     var first = lower.indexOf(qws[0]);
     if (first > 0) total -= Math.min(10, first * 0.1);
@@ -118,7 +150,7 @@ function score(query, text) {
 // Does every query word appear in `body` (plain substring)? For the
 // full-text tier, where typo tolerance would drown the results.
 function bodyHit(query, body) {
-    var qws = _words(query);
+    var qws = query && query.words ? query.words : _words(query);
     if (qws.length === 0 || !body) return false;
     var lower = fold(body);
     for (var i = 0; i < qws.length; i++) if (lower.indexOf(qws[i]) < 0) return false;

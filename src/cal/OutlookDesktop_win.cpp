@@ -777,17 +777,6 @@ void OutlookWatch::run() {
   QObject::connect(&poll, &QTimer::timeout, &poll, [&watch]() {
     watch.check();
   });
-  // A quit() that lands before exec() starts is lost, and a stop() between
-  // the check below and exec() left the thread running for good. The loop
-  // looks at the interruption flag itself, so a stop is seen however it
-  // lands (review 2026-10-19).
-  QTimer guard;
-  guard.setInterval(100);
-  QObject::connect(&guard, &QTimer::timeout, &guard, [this]() {
-    if(isInterruptionRequested()) {
-      quit();
-    }
-  });
   // Tests run the thread, never against the Outlook on the machine.
   const bool attach = !QStandardPaths::isTestModeEnabled();
   if(attach && !isInterruptionRequested()) {
@@ -796,11 +785,20 @@ void OutlookWatch::run() {
   if(attach) {
     poll.start();
   }
-  guard.start();
   if(!isInterruptionRequested()) {
+    // stop() always requests interruption and calls quit(). If it races
+    // with entry into exec(), check the flag once on the worker's first
+    // turn. Thereafter quit() wakes the loop without an idle watchdog.
+    QMetaObject::invokeMethod(
+        &poll,
+        [this]() {
+          if(isInterruptionRequested()) {
+            quit();
+          }
+        },
+        Qt::QueuedConnection);
     exec();
   }
-  guard.stop();
   poll.stop();
   watch.detach();
 }

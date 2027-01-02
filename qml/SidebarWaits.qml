@@ -45,12 +45,14 @@ ColumnLayout {
     property bool expandable: !inPopover
     property bool showAge: true
     onVisibleChanged: {
-        if (root.visible) {
-            if (root.inPopover) root._rev++;
-        } else {
+        if (!root.visible) {
             root.hidePreview();
-            rowMenu.close();
+            if (root._menuVisible) root._menu.close();
             root.showGone = false;
+            // The open list already supplied the badge for this revision.
+            if (root.inPopover) root._details = null;
+        } else if (root.inPopover) {
+            root.refresh();
         }
     }
     // A narrow sidebar (SidebarWidth sheet): each row is its number and
@@ -60,30 +62,57 @@ ColumnLayout {
     // Where the row's card goes: beside the sidebar (the sidebar's width).
     property real cardX: root.width + Theme.spSm
 
-    property int _rev: 0
+    // The collapsed sidebar decides whether to show the section from
+    // hasAny, including when there's only history. Keep that value
+    // independent of the visible binding that controls the rows.
+    property bool _ready: false
+    property var _details: null
+    property int liveCount: 0
+    property bool hasAny: false
+    readonly property var rows: root._details ? root._details.rows : []
+    readonly property var gone: root._details ? root._details.gone : []
+    readonly property var syncedAt: root._details ? root._details.syncedAt : null
+    function refresh() {
+        if (!root._ready) return;
+        if (root.inPopover && !root.visible) {
+            root._details = null;
+            const summary = AppController.mrWaitSummary();
+            root.liveCount = summary.liveCount;
+            root.hasAny = summary.hasAny;
+            return;
+        }
+        const current = AppController.mrWaitRows();
+        const history = AppController.mrWaitsGoneToday();
+        root._details = { rows: current, gone: history, syncedAt: AppController.mrWaitsSyncedAt() };
+        root.liveCount = current.filter(r => !r.leaving).length;
+        root.hasAny = current.length > 0 || history.length > 0;
+    }
+    Component.onCompleted: {
+        root._ready = true;
+        root.refresh();
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() {
             root.hidePreview();
-            rowMenu.close();
+            if (root._menuVisible) root._menu.close();
             root.showGone = false;
             root._focusAfter = -1;
-            root._rev++;
+            root.refresh();
         }
-        function onMrThreadsChanged() { root._rev++; }
-        // "✕ CI" follows the card's CI (dogfood 2026-10-22).
-        function onMrRevisionChanged() { root._rev++; }
-        function onAppSettingsJsonChanged() { root._rev++; }
-        function onLanguageChanged() { root._rev++; }
+        function onMrThreadsChanged() { root.refresh(); }
+        // CI and translated ages affect the card, never the badge.
+        function onMrRevisionChanged() { if (root.visible && root.rows.length) root.refresh(); }
+        function onAppSettingsJsonChanged() { root.refresh(); }
+        function onLanguageChanged() { if (root._details) root.refresh(); }
     }
     // "· 2 ч" ages.
     Timer {
         interval: 60 * 1000
         running: root.visible && AppController.appActive
         repeat: true
-        onTriggered: root._rev++
+        onTriggered: root.refresh()
     }
-    readonly property var rows: root._rev >= 0 ? AppController.mrWaitRows() : []
     function source(r) { return ReviewAddress.project(r); }
     function fullSource(r) { return ReviewAddress.fullSource(r); }
     function matches(a, b) {
@@ -98,16 +127,10 @@ ColumnLayout {
         if (!fits) AppController.showToast(I18n.t("waits.changed"));
         return fits;
     }
-    // What went today ("ушло N"), and the last sync that landed.
-    readonly property var gone: root._rev >= 0 ? AppController.mrWaitsGoneToday() : []
-    readonly property var syncedAt: root._rev >= 0 ? AppController.mrWaitsSyncedAt() : null
     readonly property bool synced: root.syncedAt instanceof Date && !isNaN(root.syncedAt.getTime())
     property bool showGone: false
-    // The header's count: the rows still waiting (not one fading out).
-    readonly property int liveCount: root.rows.filter(r => !r.leaving).length
-    readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0
-    readonly property var shownRows: root.inPopover && !root.visible ? []
-                                    : !root.expandable || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
+    readonly property var shownRows: !root.expandable || root.showAll || root.rows.length <= root.limit
+                                     ? root.rows : root.rows.slice(0, root.limit)
     visible: root.inPopover || root.hasAny
 
     // "CI · ответить в 3 тредах · просят твоё ревью" without the ✕ (drawn
@@ -177,9 +200,7 @@ ColumnLayout {
     }
     function openCi(r, anchor) {
         if (r.ci !== "failed" || !root.valid(r) || !root.selectReview(r)) return false;
-        ciLoader.active = true;
-        (ciLoader.item as CiPopover).openAt(anchor, r.taskId);
-        return true;
+        return ciLoader.openAt(anchor, r.taskId);
     }
     signal focusRowRequested(int index)
     property int _focusAfter: -1
@@ -192,13 +213,7 @@ ColumnLayout {
 
     // The CI that failed, from the row (the board's c i): the card's own
     // popover, under the row.
-    Loader {
-        id: ciLoader
-        // No place in the column: the popover goes under the row.
-        visible: false
-        active: false
-        sourceComponent: CiPopover {}
-    }
+    CiPopoverHost { id: ciLoader }
 
     // The row under the pointer or the keyboard, and its card beside the
     // sidebar. The pointer opens it after a moment, the keyboard at once;
@@ -228,7 +243,7 @@ ColumnLayout {
         return null;
     }
     function rowActive(index: int, anchor: Item, byKeyboard: bool) {
-        if (!root.visible || rowMenu.visible || !anchor) return;
+        if (!root.visible || root._menuVisible || !anchor) return;
         root._detailAnchor = anchor;
         closeTimer.stop();
         if (byKeyboard) {
@@ -248,13 +263,14 @@ ColumnLayout {
         id: openTimer
         property int pending: -1
         interval: 400
-        onTriggered: if (!rowMenu.visible && root._detailAnchor && root._detailAnchor.active)
+        onTriggered: if (!root._menuVisible && root._detailAnchor && root._detailAnchor.active)
             root.detailIndex = openTimer.pending
     }
     Timer {
         id: closeTimer
         interval: 150
-        onTriggered: if (!detail.pointed && (!root._detailAnchor || !root._detailAnchor.active)) root.hidePreview()
+        onTriggered: if ((!root._detail || !root._detail.pointed) && (!root._detailAnchor || !root._detailAnchor.active))
+            root.hidePreview()
     }
     function hidePreview() {
         openTimer.stop();
@@ -265,96 +281,112 @@ ColumnLayout {
     onShownRowsChanged: {
         if (root.detailIndex >= 0 && !root.matches(root._detailAnchor && root._detailAnchor.modelData, root.shownRows[root.detailIndex]))
             root.hidePreview();
-        if (rowMenu.visible && !root.shownRows.some(r => root.matches(r, rowMenu.target))) rowMenu.close();
+        if (root._menuVisible && !root.shownRows.some(r => root.matches(r, root._menu.target))) root._menu.close();
     }
 
-    WaitDetailCard {
-        id: detail
-        parent: root._detailAnchor || root
-        row: root.detailRow
-        placement: row ? root.previewPosition(root._detailAnchor, width, height) : null
-        source: root.fullSource(root.detailRow)
-        visible: root.visible && !!placement && !rowMenu.visible
-        onPointedChanged: {
-            if (pointed) closeTimer.stop();
-            else if (!root._detailAnchor || !root._detailAnchor.active) closeTimer.restart();
-        }
-        onActionRequested: action => {
-            const target = root.detailRow, at = root.detailIndex, anchor = root._detailAnchor;
-            if (!target || !anchor || rowMenu.visible) return;
-            if (action === "task") root.openCard(target);
-            else if (action === "thread") root.openThread(target);
-            else if (action === "ci") root.openCi(target, anchor);
-            else if (action === "snooze") root.snoozeRow(target, at, true);
+    // Keep counters live without building previews for hidden lists or
+    // for rows the pointer just passes over on its way to another control.
+    property WaitDetailCard _detail: null
+    onDetailRowChanged: {
+        if (root.detailRow && !root._detail)
+            root._detail = detailFactory.createObject(root) as WaitDetailCard;
+    }
+    Component {
+        id: detailFactory
+        WaitDetailCard {
+            parent: root._detailAnchor || root
+            row: root.detailRow
+            placement: row ? root.previewPosition(root._detailAnchor, width, height) : null
+            source: root.fullSource(root.detailRow)
+            visible: root.visible && !!placement && !root._menuVisible
+            onPointedChanged: {
+                if (pointed) closeTimer.stop();
+                else if (!root._detailAnchor || !root._detailAnchor.active) closeTimer.restart();
+            }
+            onActionRequested: action => {
+                const target = root.detailRow, at = root.detailIndex, anchor = root._detailAnchor;
+                if (!target || !anchor || root._menuVisible) return;
+                if (action === "task") root.openCard(target);
+                else if (action === "thread") root.openThread(target);
+                else if (action === "ci") root.openCi(target, anchor);
+                else if (action === "snooze") root.snoozeRow(target, at, true);
+            }
         }
     }
 
     // The row's menu (right button, the menu key).
-    AppMenu {
-        id: rowMenu
-        objectName: "sidebar-wait-menu"
-        property var target: null
-        property int targetIndex: -1
-        property Item anchor: null
-        readonly property bool card: rowMenu.target !== null && root.hasCard(rowMenu.target)
-        readonly property bool thread: rowMenu.target !== null && root.firstThread(rowMenu.target) !== null
-        readonly property bool ci: rowMenu.target !== null && rowMenu.card && rowMenu.target.ci === "failed"
-        readonly property bool snoozable: rowMenu.target !== null && !rowMenu.target.leaving
-        AppMenuHeader {
-            text: rowMenu.target ? [rowMenu.target.ref, root.fullSource(rowMenu.target)].filter(Boolean).join(" · ") : ""
-        }
-        AppMenuItem {
-            objectName: "sidebar-wait-menu-task"
-            visible: rowMenu.card
-            height: visible ? implicitHeight : 0
-            text: I18n.t("waits.menu.task")
-            keyText: "Enter"
-            onTriggered: root.openCard(rowMenu.target)
-        }
-        AppMenuItem {
-            objectName: "sidebar-wait-menu-thread"
-            text: rowMenu.thread ? I18n.t("waits.discuss") : I18n.t("waits.request")
-            keyText: rowMenu.thread ? "t" : ""
-            onTriggered: root.openThread(rowMenu.target)
-        }
-        AppMenuItem {
-            objectName: "sidebar-wait-menu-copy"
-            text: rowMenu.thread ? I18n.t("waits.copyThread") : I18n.t("waits.copyRequest")
-            keyText: AppController.keyText("Ctrl+C")
-            onTriggered: root.copyLink(rowMenu.target)
-        }
-        AppMenuItem {
-            objectName: "sidebar-wait-menu-ci"
-            visible: rowMenu.ci
-            height: visible ? implicitHeight : 0
-            text: I18n.t("waits.menu.ci")
-            keyText: I18n.shortcut("board.ciPopover")
-            onTriggered: root.openCi(rowMenu.target, rowMenu.anchor)
-        }
-        AppMenuSeparator { visible: rowMenu.thread; height: visible ? implicitHeight : 0 }
-        AppMenuItem {
-            objectName: "sidebar-wait-menu-ignore"
-            visible: rowMenu.thread
-            height: visible ? implicitHeight : 0
-            text: I18n.t("threads.menu.ignore")
-            keyText: I18n.t("threads.ignoreKeys")
-            onTriggered: root.ignoreThread(rowMenu.target, rowMenu.targetIndex, false)
-        }
-        AppMenuItem {
-            objectName: "sidebar-wait-menu-snooze"
-            visible: rowMenu.snoozable
-            height: visible ? implicitHeight : 0
-            text: I18n.t("waits.menu.snooze")
-            keyText: I18n.shortcut("task.schedule")
-            onTriggered: root.snoozeRow(rowMenu.target, rowMenu.targetIndex, false)
+    property var _menu: null
+    readonly property bool _menuVisible: !!root._menu && root._menu.visible
+    Component {
+        id: menuFactory
+        AppMenu {
+            id: rowMenu
+            objectName: "sidebar-wait-menu"
+            property var target: null
+            property int targetIndex: -1
+            property Item anchor: null
+            readonly property bool card: rowMenu.target !== null && root.hasCard(rowMenu.target)
+            readonly property bool thread: rowMenu.target !== null && root.firstThread(rowMenu.target) !== null
+            readonly property bool ci: rowMenu.target !== null && rowMenu.card && rowMenu.target.ci === "failed"
+            readonly property bool snoozable: rowMenu.target !== null && !rowMenu.target.leaving
+            AppMenuHeader {
+                text: rowMenu.target ? [rowMenu.target.ref, root.fullSource(rowMenu.target)].filter(Boolean).join(" · ") : ""
+            }
+            AppMenuItem {
+                objectName: "sidebar-wait-menu-task"
+                visible: rowMenu.card
+                height: visible ? implicitHeight : 0
+                text: I18n.t("waits.menu.task")
+                keyText: "Enter"
+                onTriggered: root.openCard(rowMenu.target)
+            }
+            AppMenuItem {
+                objectName: "sidebar-wait-menu-thread"
+                text: rowMenu.thread ? I18n.t("waits.discuss") : I18n.t("waits.request")
+                keyText: rowMenu.thread ? "t" : ""
+                onTriggered: root.openThread(rowMenu.target)
+            }
+            AppMenuItem {
+                objectName: "sidebar-wait-menu-copy"
+                text: rowMenu.thread ? I18n.t("waits.copyThread") : I18n.t("waits.copyRequest")
+                keyText: AppController.keyText("Ctrl+C")
+                onTriggered: root.copyLink(rowMenu.target)
+            }
+            AppMenuItem {
+                objectName: "sidebar-wait-menu-ci"
+                visible: rowMenu.ci
+                height: visible ? implicitHeight : 0
+                text: I18n.t("waits.menu.ci")
+                keyText: I18n.shortcut("board.ciPopover")
+                onTriggered: root.openCi(rowMenu.target, rowMenu.anchor)
+            }
+            AppMenuSeparator { visible: rowMenu.thread; height: visible ? implicitHeight : 0 }
+            AppMenuItem {
+                objectName: "sidebar-wait-menu-ignore"
+                visible: rowMenu.thread
+                height: visible ? implicitHeight : 0
+                text: I18n.t("threads.menu.ignore")
+                keyText: I18n.t("threads.ignoreKeys")
+                onTriggered: root.ignoreThread(rowMenu.target, rowMenu.targetIndex, false)
+            }
+            AppMenuItem {
+                objectName: "sidebar-wait-menu-snooze"
+                visible: rowMenu.snoozable
+                height: visible ? implicitHeight : 0
+                text: I18n.t("waits.menu.snooze")
+                keyText: I18n.shortcut("task.schedule")
+                onTriggered: root.snoozeRow(rowMenu.target, rowMenu.targetIndex, false)
+            }
         }
     }
     function openMenu(r, index, anchor, x, y) {
         root.hidePreview();
-        rowMenu.target = r;
-        rowMenu.targetIndex = index;
-        rowMenu.anchor = anchor;
-        rowMenu.popup(anchor, x, y);
+        if (!root._menu) root._menu = menuFactory.createObject(root);
+        if (!root._menu) return;
+        root._menu.target = r;
+        root._menu.targetIndex = index;
+        root._menu.anchor = anchor;
+        root._menu.popup(anchor, x, y);
     }
 
     Text {
@@ -443,8 +475,8 @@ ColumnLayout {
                 anchors.margins: root.inPopover && rowCA.keyboardFocused && AppController.keyboardNavigation ? 4 : 0
                 label: [row.modelData.ref, root.fullSource(row.modelData), row.modelData.title, row.line].filter(Boolean).join(" · ")
                 tip: label
-                showTip: rowCA.hovered && !rowMenu.visible && root.detailIndex === row.index
-                         && !detail.visible
+                showTip: rowCA.hovered && !root._menuVisible && root.detailIndex === row.index
+                         && (!root._detail || !root._detail.visible)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                 returnActivates: false
                 onActivated: root.openRow(row.modelData)
@@ -479,7 +511,7 @@ ColumnLayout {
                     const bare = e.modifiers === Qt.NoModifier;
                     // A preview shown automatically as the user arrows through a
                     // popover belongs to that popover. Escape leaves it in one step.
-                    if (e.key === Qt.Key_Escape && detail.visible && (!root.inPopover || detail.pointed)) {
+                    if (e.key === Qt.Key_Escape && root._detail && root._detail.visible && (!root.inPopover || root._detail.pointed)) {
                         root.hidePreview();
                         e.accepted = true;
                     } else if (e.matches(StandardKey.Copy)) {

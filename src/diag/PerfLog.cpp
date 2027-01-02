@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QStringList>
 
 #include <optional>
 
@@ -113,7 +114,15 @@ void log(const QString& what, qint64 ms) {
   if(!enabled()) {
     return;
   }
-  qInfo("perf: %s %lld ms", qUtf8Printable(what), static_cast<long long>(ms));
+  static const QStringList steps = {QStringLiteral("startup qml-loaded"),
+                                    QStringLiteral("startup first-frame"),
+                                    QStringLiteral("capture"),
+                                    QStringLiteral("capture-notes"),
+                                    QStringLiteral("companion"),
+                                    QStringLiteral("devtools")};
+  if(steps.contains(what) && ms >= 0 && ms <= 999999999) {
+    qInfo("perf: %s %lld ms", qUtf8Printable(what), static_cast<long long>(ms));
+  }
 }
 
 void resetForTests() {

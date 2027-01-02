@@ -6,6 +6,7 @@
 #include <QQuickItem>
 #include <QRegularExpression>
 #include <QTextBlock>
+#include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
 
@@ -302,7 +303,7 @@ void MarkdownEditorController::paste(const QString& text) {
   apply(pasteText(document(), m_selection, text));
 }
 
-bool MarkdownEditorController::pasteLog(const QString& text) {
+bool MarkdownEditorController::pasteLog(const QString& text, qreal codeRight) {
   QTextDocument* doc = document();
   if(doc == nullptr || !looksLikeLog(text) || isInsideFence(doc, m_selection.start) ||
      (!m_selection.isEmpty() && isInsideFence(doc, m_selection.end))) {
@@ -312,11 +313,33 @@ bool MarkdownEditorController::pasteLog(const QString& text) {
   if(block.isEmpty()) {
     return false;
   }
-  // Keep the entire insertion a single undo step, including the breaks
-  // separating the record from surrounding prose.
-  const QString lead = doc->findBlock(m_selection.start).position() == m_selection.start ? QString() : QStringLiteral("\n\n");
-  const QString tail = m_selection.end == doc->characterCount() - 1 ? QStringLiteral("\n") : QStringLiteral("\n\n");
-  paste(lead + block + tail);
+  const int first = std::min(m_selection.start, m_selection.end);
+  const int last = std::max(m_selection.start, m_selection.end);
+  const QTextBlock start = doc->findBlock(first);
+  if(!start.isValid() || last >= doc->characterCount()) {
+    return false;
+  }
+  const QString lead = start.position() == first ? QString() : QStringLiteral("\n\n");
+  const QString tail = last == doc->characterCount() - 1 ? QStringLiteral("\n") : QStringLiteral("\n\n");
+  const QString inserted = lead + block + tail;
+  if(codeRight < 0 || qFuzzyCompare(start.blockFormat().rightMargin() + 1, codeRight + 1)) {
+    paste(inserted);
+    return true;
+  }
+  // The new paragraphs would inherit the narrower prose column. Apply
+  // the code width in the same edit so the text is laid out only once.
+  // Leave the blank separators and the original prose outside the range.
+  QTextCursor edit(doc);
+  edit.beginEditBlock();
+  const Selection after = pasteText(doc, m_selection, inserted);
+  const int fence = first + static_cast<int>(lead.size());
+  edit.setPosition(fence);
+  edit.setPosition(fence + static_cast<int>(block.size()), QTextCursor::KeepAnchor);
+  QTextBlockFormat format;
+  format.setRightMargin(codeRight);
+  edit.mergeBlockFormat(format);
+  edit.endEditBlock();
+  apply(after);
   return true;
 }
 
@@ -334,7 +357,8 @@ void MarkdownEditorController::replaceRange(int start, int end, const QString& t
   cursor.setPosition(hi, QTextCursor::KeepAnchor);
   cursor.insertText(text);
   cursor.endEditBlock();
-  apply(Selection::at(lo + static_cast<int>(text.size())));
+  // A CRLF occupies a single position in the resulting document.
+  apply(Selection::at(cursor.position()));
 }
 
 bool MarkdownEditorController::deleteAcrossLines(bool forward) {

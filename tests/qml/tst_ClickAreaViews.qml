@@ -185,9 +185,10 @@ TestCase {
         const tile = areaIn(byName(board, "board-add-column"));
         verify(tile !== null, "no add-column tile");
         const n = AppController.statuses.length;
+        verify(!findChild(board, "add-column-popup"));
+        tile.activated();
         const popup = findChild(board, "add-column-popup");
         verify(popup !== null, "no add-column dialog");
-        tile.activated();
         tryVerify(function () { return popup.opened; }, 1000);
         const name = findChild(popup, "add-column-name");
         name.text = "Probe last";

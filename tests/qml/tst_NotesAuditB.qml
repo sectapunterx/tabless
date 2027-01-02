@@ -131,6 +131,7 @@ TestCase {
         const b = note("Imported");
         AppController.activeNoteId = a;
         const nv = make();
+        nv._switchNoteMode("split");
         const doc = findChild(nv, "notesPreview").document;
         doc.allowRemoteImages = true;
 

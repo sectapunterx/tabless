@@ -1,6 +1,7 @@
 #include "markdown/MdParser.h"
 #include "storage/Attachments.h"
 
+#include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QFile>
@@ -651,7 +652,8 @@ AddResult Store::addFile(const QString& path, const QString& displayName, qint64
     r.error = AddResult::NotAFile;
     return r;
   }
-  if(fi.size() > maxBytes) {
+  const qint64 initialSize = fi.size();
+  if(initialSize > maxBytes) {
     r.error = AddResult::TooLarge;
     return r;
   }
@@ -673,17 +675,24 @@ AddResult Store::addFile(const QString& path, const QString& displayName, qint64
   }
   QCryptographicHash hash(QCryptographicHash::Sha256);
   QByteArray head;
+  // Reuse a single read buffer for the hash and the staged copy. Only the
+  // short MIME probe needs to outlive the next read.
+  QByteArray buffer(std::clamp<qint64>(initialSize, 4096, kChunk), Qt::Uninitialized);
   qint64 total = 0;
-  while(!src.atEnd()) {
-    const QByteArray chunk = src.read(kChunk);
-    if(chunk.isEmpty() && src.error() != QFileDevice::NoError) {
-      tmp.close();
-      QFile::remove(tmp.fileName());
-      r.error = AddResult::Unreadable;
-      return r;
+  for(;;) {
+    const qint64 count = src.read(buffer.data(), buffer.size());
+    if(count <= 0) {
+      if(count < 0 || src.error() != QFileDevice::NoError || total < initialSize || !src.atEnd()) {
+        tmp.close();
+        QFile::remove(tmp.fileName());
+        r.error = AddResult::Unreadable;
+        return r;
+      }
+      break;
     }
+    const QByteArrayView chunk(buffer.constData(), count);
     if(head.isEmpty()) {
-      head = chunk.left(4096);
+      head = QByteArray(chunk.data(), std::min<qsizetype>(chunk.size(), 4096));
     }
     total += chunk.size();
     // The file grew while it was read.
@@ -694,7 +703,7 @@ AddResult Store::addFile(const QString& path, const QString& displayName, qint64
       return r;
     }
     hash.addData(chunk);
-    if(tmp.write(chunk) != chunk.size()) {
+    if(tmp.write(chunk.data(), chunk.size()) != chunk.size()) {
       tmp.close();
       QFile::remove(tmp.fileName());
       r.error = AddResult::WriteFailed;

@@ -191,7 +191,7 @@ bool SingleInstance::listen() {
   m_server = new QLocalServer(this);
   m_server->setSocketOptions(QLocalServer::UserAccessOption);
   if(!m_server->listen(name)) {
-    qWarning("single instance: cannot listen on %s: %s", qUtf8Printable(name), qUtf8Printable(m_server->errorString()));
+    qWarning("instance.listen-failed");
     return false;
   }
   connect(m_server, &QLocalServer::newConnection, this, &SingleInstance::acceptPending);

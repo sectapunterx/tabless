@@ -642,11 +642,7 @@ void TaskModel::clearAllGitInfo() {
 }
 
 int TaskModel::indexOfId(const QString& id) const {
-  // Called on essentially every mutation, and by AppController from ~30 more
-  // places — mergeExternalTasks alone walks the model three times per pulled
-  // issue. Lazily indexed: any structural change flips the dirty flag and the
-  // next lookup rebuilds, which keeps the row-shifting cases (insertAt,
-  // removeById) correct without each one maintaining the map by hand.
+  // A reset or a row shift invalidates the map. Appends extend it in place.
   if(m_indexDirty) {
     m_index.clear();
     m_index.reserve(m_items.size());
@@ -768,7 +764,7 @@ void TaskModel::setBlockedStuckIds(const QSet<QString>& ids) {
   int lo = m_items.size();
   int hi = -1;
   for(int i = 0; i < m_items.size(); ++i) {
-    if(changed.contains(m_items[i].id)) {
+    if(changed.contains(m_items.at(i).id)) {
       lo = std::min(i, lo);
       hi = std::max(i, hi);
     }
@@ -798,7 +794,9 @@ void TaskModel::upsert(const Task& t) {
     if(m_searchCache.size() == m_items.size() - 1) {
       m_searchCache.push_back(QString());
     }
-    m_indexDirty = true;
+    // indexOfId above made the map current, and no existing row moved.
+    // A rowsInserted observer can look up the new card immediately.
+    m_index.insert(t.id, rowCount() - 1);
     endInsertRows();
     if(m_observer) {
       m_observer(nullptr, t);
@@ -1194,19 +1192,56 @@ QVariant NoteModel::data(const QModelIndex& idx, int role) const {
   return {};
 }
 
+namespace {
+template<typename Item>
+int firstRowById(const QVector<Item>& items, const QString& id, heap::model::FirstRowIndex& cache) {
+  if(!cache.rows.isEmpty()) {
+    return cache.rows.value(id, -1);
+  }
+  if(cache.recent && *cache.recent >= 0 && items.at(*cache.recent).id == id) {
+    return *cache.recent;
+  }
+  // Avoid allocating a table for small lists or for just one lookup between
+  // row shifts (such as deleting several occurrences of a calendar series).
+  constexpr int smallList = 32;
+  if(!cache.recent || items.size() < smallList) {
+    for(int row = 0; row < items.size(); ++row) {
+      if(items.at(row).id == id) {
+        cache.recent = row;
+        return row;
+      }
+    }
+    cache.recent = -1;
+    return -1;
+  }
+  cache.rows.reserve(items.size());
+  // Reverse insertion preserves the original first-match rule for old data.
+  for(int row = static_cast<int>(items.size()) - 1; row >= 0; --row) {
+    cache.rows.insert(items.at(row).id, row);
+  }
+  return cache.rows.value(id, -1);
+}
+
+// Only upsert knows the appended ID was absent. Undo can insert a duplicate
+// at any position and must invalidate the cache before notifying observers.
+void indexAppendedRow(heap::model::FirstRowIndex& cache, const QString& id, int row) {
+  if(cache.rows.isEmpty()) {
+    cache.recent = row;
+  } else {
+    cache.rows.insert(id, row);
+  }
+}
+}  // namespace
+
 void NoteModel::reset(QVector<Note> items) {
   beginResetModel();
   m_items = std::move(items);
+  m_index = {};
   endResetModel();
 }
 
 int NoteModel::indexOfId(const QString& id) const {
-  for(int i = 0; i < m_items.size(); ++i) {
-    if(m_items[i].id == id) {
-      return i;
-    }
-  }
-  return -1;
+  return firstRowById(m_items, id, m_index);
 }
 
 void NoteModel::upsert(const Note& n) {
@@ -1225,6 +1260,7 @@ void NoteModel::upsert(const Note& n) {
   } else {
     beginInsertRows({}, m_items.size(), m_items.size());
     m_items.push_back(n);
+    indexAppendedRow(m_index, n.id, rowCount() - 1);
     endInsertRows();
   }
 }
@@ -1233,6 +1269,7 @@ void NoteModel::insertAt(int row, const Note& n) {
   row = qBound(0, row, static_cast<int>(m_items.size()));
   beginInsertRows({}, row, row);
   m_items.insert(row, n);
+  m_index = {};
   endInsertRows();
 }
 
@@ -1243,22 +1280,19 @@ void NoteModel::removeById(const QString& id) {
   }
   beginRemoveRows({}, row, row);
   m_items.removeAt(row);
+  m_index = {};
   endRemoveRows();
 }
 
 void EventModel::reset(QVector<CalEvent> items) {
   beginResetModel();
   m_items = std::move(items);
+  m_index = {};
   endResetModel();
 }
 
 int EventModel::indexOfId(const QString& id) const {
-  for(int i = 0; i < m_items.size(); ++i) {
-    if(m_items[i].id == id) {
-      return i;
-    }
-  }
-  return -1;
+  return firstRowById(m_items, id, m_index);
 }
 
 void EventModel::upsert(const CalEvent& e) {
@@ -1270,6 +1304,7 @@ void EventModel::upsert(const CalEvent& e) {
   } else {
     beginInsertRows({}, m_items.size(), m_items.size());
     m_items.push_back(e);
+    indexAppendedRow(m_index, e.id, rowCount() - 1);
     endInsertRows();
   }
 }
@@ -1281,6 +1316,7 @@ void EventModel::removeById(const QString& id) {
   }
   beginRemoveRows({}, row, row);
   m_items.removeAt(row);
+  m_index = {};
   endRemoveRows();
 }
 
@@ -1298,6 +1334,7 @@ void EventModel::insertAt(int row, const CalEvent& e) {
   row = qBound(0, row, m_items.size());
   beginInsertRows({}, row, row);
   m_items.insert(row, e);
+  m_index = {};
   endInsertRows();
 }
 

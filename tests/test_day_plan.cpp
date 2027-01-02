@@ -56,9 +56,50 @@ TEST(DayPlan, BlocksAreByTimeAndFreeWindowsAreFacts) {
 TEST(DayPlan, OverlapsAreNamedAndCountedOnce) {
   const Day d = buildDay(kDay, kNoon, {meeting("sync", 14, 15)}, {task("T-1", 14, 120)}, 9, 19, true);
   ASSERT_EQ(d.blocks.size(), 2);
-  EXPECT_EQ(d.blocks[0].overlapsWith, QStringList{QStringLiteral("T-1")});
+  EXPECT_TRUE(d.blocks.at(0).conflict);
+  EXPECT_TRUE(d.blocks.at(1).conflict);
   EXPECT_EQ(d.load.meetings, 60);
   EXPECT_EQ(d.load.tasks, 60) << "the hour under the meeting is not counted twice";
+}
+
+TEST(DayPlan, OverlapsAcrossMidnightPreserveFreeTimeAndSkipTransparentMeetings) {
+  auto night = meeting("deploy", 23.5, 1.5);
+  night.date = kDay.addDays(-1);
+  night.endDate = kDay;
+  auto optional = meeting("info", 0.5, 2.75);
+  optional.transparency = QStringLiteral("TRANSPARENT");
+  const QVector<EventIn> events{meeting("first", 0.25, 1.25), optional, night, meeting("second", 0.25, 1.25), meeting("next", 1.25, 2)};
+  const QVector<TaskIn> tasks{task("task", 1, 45)};
+  const auto day = buildDay(kDay, kNoon, events, tasks, 0, 4, true, {2.5, 3});
+  ASSERT_EQ(day.blocks.size(), 6);
+  const auto& overnight = day.blocks.at(0);
+  EXPECT_TRUE(overnight.fromPrevDay);
+  EXPECT_DOUBLE_EQ(overnight.realStart, 23.5);
+  EXPECT_DOUBLE_EQ(overnight.start, 0);
+  EXPECT_DOUBLE_EQ(overnight.end, 1.5);
+  for(qsizetype i = 0; i < day.blocks.size(); ++i) {
+    EXPECT_EQ(day.blocks.at(i).conflict, i != 3);
+  }
+  EXPECT_EQ(day.load.free, 90);
+  ASSERT_EQ(day.free.size(), 2);
+  EXPECT_DOUBLE_EQ(day.free.at(0).start, 2.0);
+  EXPECT_DOUBLE_EQ(day.free.at(0).end, 2.5);
+  EXPECT_DOUBLE_EQ(day.free.at(1).start, 3.0);
+  EXPECT_DOUBLE_EQ(day.free.at(1).end, 4.0);
+}
+
+TEST(DayPlan, DenseAndNestedBlocksMarkOnlyRealConflicts) {
+  QVector<EventIn> events{meeting("before", 7, 8), meeting("outer", 8, 12)};
+  for(int i = 0; i < 1000; ++i) {
+    events.append(meeting(QString::number(i), 8, 9));
+  }
+  events.append(meeting("later", 11, 12));
+  events.append(meeting("after", 12, 14));
+  const auto day = buildDay(kDay, kNoon, events, {}, 7, 15, true);
+  ASSERT_EQ(day.blocks.size(), events.size());
+  for(const auto& block : day.blocks) {
+    EXPECT_EQ(block.conflict, block.id != "before" && block.id != "after");
+  }
 }
 
 TEST(DayPlan, ATaskWithItsOwnBlockIsDrawnOnce) {

@@ -182,11 +182,31 @@ TEST_F(FilterBench, SingleRowEditIsCheapAndRefreshesTheHaystack) {
 }
 
 // Ctrl+K builds its whole entry list on open.
+TEST_F(FilterBench, CommandLineSearchesEveryTaskWithoutPuttingEveryTaskInTheSnapshot) {
+  const QString last = app->tasks()->items().constLast().id;
+  int local = 0;
+  for(const QVariant& value : app->commandPaletteEntries({last})) {
+    const auto row = value.toMap();
+    if(row.value("kind").toString() == QLatin1String("task") && row.value("profileId").toString() == app->activeProfileId()) {
+      ++local;
+      EXPECT_EQ(row.value("taskId").toString(), last);
+    }
+  }
+  EXPECT_EQ(local, 1);
+  const auto results = app->commandLine(QStringLiteral("SC-1"), 50).value("tasks").toList();
+  ASSERT_FALSE(results.isEmpty());
+  EXPECT_EQ(results.constFirst().toMap().value("id").toString(), QStringLiteral("SC-1"));
+}
+
 TEST_F(FilterBench, CommandPaletteEntriesWithinBudget) {
-  app->commandPaletteEntries();  // warm
+  QStringList taskIds;
+  for(const Task& task : app->tasks()->items()) {
+    taskIds.push_back(task.id);
+  }
+  app->commandPaletteEntries(taskIds);  // warm
   QElapsedTimer timer;
   timer.start();
-  const QVariantList entries = app->commandPaletteEntries();
+  const QVariantList entries = app->commandPaletteEntries(taskIds);
   const qint64 elapsed = timer.elapsed();
   std::cout << "[ filter-latency ] palette entries=" << entries.size() << " build=" << elapsed << "ms budget=" << kPaletteBudgetMs << "ms"
             << std::endl;

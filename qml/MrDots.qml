@@ -92,29 +92,32 @@ Item {
         QQC.ToolTip.text: d.label
     }
 
-    Row {
+    Loader {
         id: indicators
-        spacing: Theme.spXs
-        // "unknown": the result there is is about an older push (dogfood
-        // 2026-10-21). An empty ring: no verdict, never the colour of one.
-        Dot {
-            objectName: "mr-dot-ci"
-            visible: root.showCi && root.ci.length > 0
-            shape: root.ci === "running" ? "half" : root.ci === "unknown" ? "ring" : "fill"
-            ink: root.ci === "failed" ? Theme.danger : root.ci === "passed" ? Theme.success : Theme.textDim
-            failed: root.ci === "failed"
-            label: root.ciText
-        }
-        Dot {
-            objectName: "mr-dot-merge"
-            visible: root.merge.length > 0
-            shape: root.merge === "ready" ? "fill" : "ring"
-            // Waiting is quiet but has to be seen: borderStrong was ~1.3:1 on
-            // the card and the ring all but vanished; textDim is >= 3:1.
-            ink: root.merge === "ready" ? Theme.success : root.merge === "blocked" ? Theme.danger : Theme.textDim
-            ringWidth: root.merge === "blocked" ? 1.5 : 1
-            blocked: root.merge === "blocked"
-            label: root.mergeText
+        active: root.ci.length > 0 || root.merge.length > 0
+        sourceComponent: Row {
+            spacing: Theme.spXs
+            // "unknown": the result there is is about an older push (dogfood
+            // 2026-10-21). An empty ring: no verdict, never the colour of one.
+            Dot {
+                objectName: "mr-dot-ci"
+                visible: root.showCi && root.ci.length > 0
+                shape: root.ci === "running" ? "half" : root.ci === "unknown" ? "ring" : "fill"
+                ink: root.ci === "failed" ? Theme.danger : root.ci === "passed" ? Theme.success : Theme.textDim
+                failed: root.ci === "failed"
+                label: root.ciText
+            }
+            Dot {
+                objectName: "mr-dot-merge"
+                visible: root.merge.length > 0
+                shape: root.merge === "ready" ? "fill" : "ring"
+                // Waiting is quiet but has to be seen: borderStrong was ~1.3:1 on
+                // the card and the ring all but vanished; textDim is >= 3:1.
+                ink: root.merge === "ready" ? Theme.success : root.merge === "blocked" ? Theme.danger : Theme.textDim
+                ringWidth: root.merge === "blocked" ? 1.5 : 1
+                blocked: root.merge === "blocked"
+                label: root.mergeText
+            }
         }
     }
     Loader {

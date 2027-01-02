@@ -5,7 +5,6 @@
 // The card is instantiated directly with a `task` object rather than driven
 // through a sync, so nothing here touches a provider or the task model.
 import QtQuick
-import QtQuick.Controls
 import QtTest
 import TodoCpp
 
@@ -80,7 +79,7 @@ TestCase {
         compare(find(card, "tc-relation").text, "PAY-482 · Protect payments");
         compare(find(card, "tc-source").name, "jira");
         compare(find(card, "tc-progress-count").text, "2/4");
-        verify(!find(card, "tc-plan-step").visible);
+        verify(!findChild(card, "tc-plan-step"), "the disabled next step was instantiated");
         card.showNextStep = true;
         verify(find(card, "tc-plan-step").visible);
         waitForRendering(card);
@@ -104,6 +103,26 @@ TestCase {
         link.forceActiveFocus();
         keyClick(Qt.Key_Return);
         compare(requests[requests.length - 1], true);
+        // The same delegate can represent a task without a parent next.
+        // Its old link must leave the focus chain and return on a new parent.
+        card.task = ghTicket();
+        tryVerify(() => !find(card, "tc-parent-link"));
+        card.task = t;
+        tryVerify(() => !!find(card, "tc-parent-link"));
+        const nextLink = find(card, "tc-parent-link");
+        verify(nextLink.visible && nextLink.enabled);
+        nextLink.forceActiveFocus(Qt.TabFocusReason);
+        const previous = requests.length;
+        keyClick(Qt.Key_Return);
+        compare(requests.length, previous + 1);
+        compare(requests[requests.length - 1], true);
+        keyClick(Qt.Key_Enter);
+        compare(requests.length, previous + 2);
+        compare(requests[requests.length - 1], true);
+        keyClick(Qt.Key_Space);
+        compare(requests.length, previous + 3);
+        compare(requests[requests.length - 1], false);
+        verify(!opened);
         card.destroy();
     }
 

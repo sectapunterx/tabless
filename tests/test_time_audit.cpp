@@ -1045,6 +1045,42 @@ int meetingCount(const QSignalSpy& spy) {
 
 }  // namespace
 
+TEST_F(TimeAudit, LocalAlarmsFollowOneOffMovesButStayOnOneDayOfASeries) {
+  app_->setAppSettingsJson(settingsJson(meetings()));
+  CalEvent daily;
+  daily.id = "sub:work:daily";
+  daily.title = "Morning";
+  daily.date = kMon;
+  daily.start = 10;
+  daily.end = 11;
+  daily.rrule = "FREQ=DAILY";
+  daily.reminderMinutes = CalEvent::kReminderOff;
+  auto other = daily;
+  other.id = "sub:home:daily";
+  auto once = daily;
+  once.id = "sub:work:once";
+  once.title = "Planning";
+  once.rrule.clear();
+  once.start = 11;
+  once.end = 12;
+  app_->events()->reset({daily, other, once});
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(daily.id, kMon, 20));
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(once.id, kMon, 20));
+  once.date = kMon.addDays(1);
+  app_->events()->upsert(once);
+  const QSignalSpy spy(app_.get(), &AppController::notification);
+  app_->runAutomationAt(QDateTime(kMon, QTime(9, 41)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(kMon, QTime(10, 41)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(once.date, QTime(9, 41)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(once.date, QTime(10, 41)));
+  EXPECT_EQ(meetingCount(spy), 2);
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(daily.id, kMon, CalEvent::kReminderDefault));
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(once.id, once.date, CalEvent::kReminderDefault));
+}
+
 TEST_F(TimeAudit, PersonalAlarmFollowsOnlyTheMovedSubscriptionOccurrenceAcrossRefreshAndRestart) {
   app_->setAppSettingsJson(settingsJson(meetings()));
   CalEvent master;
@@ -1321,24 +1357,31 @@ TEST_F(TimeAudit, ADeadlineInQuietHoursIsHeldNotDropped) {
 // reminders are still each sent once, and all of them reach the file.
 TEST_F(TimeAudit, ManyDeadlinesInOneTickAreEachSentOnceAndRemembered) {
   QJsonObject n = quietNotif();
+  n["desktopNotif"] = false;
   n["deadlineReminders"] = true;
   n["deadlineLeadHours"] = 24;
   app_->setAppSettingsJson(settingsJson(n));
-  constexpr int kDue = 40;
+  // loadSentReminders() checks the wall clock on startup. A historic fixture
+  // date would expire the entire file before we could test a restart.
+  const QDateTime tick(QDate::currentDate().addDays(4), QTime(10, 0));
+  constexpr int kDue = 512;
   QVector<Task> tasks;
+  tasks.reserve(kDue);
   for(int i = 0; i < kDue; ++i) {
     Task t;
     t.id = QStringLiteral("DUE-%1").arg(i);
     t.title = t.id;
     t.status = QStringLiteral("todo");
-    t.dueAt = QDateTime(kMon, QTime(12, 0));
+    t.dueAt = tick.addSecs(7200);
     t.dueHasTime = true;
     tasks.append(t);
   }
   app_->tasks()->reset(tasks);
-  const QDateTime tick(kMon, QTime(10, 0));
+  const auto owner = app_->activeProfileId();
+  const QSignalSpy sentNow(app_.get(), &AppController::reminderToast);
 
   app_->runAutomationAt(tick);
+  EXPECT_EQ(sentNow.count(), kDue);
 
   QFile f(heap::paths::dataDir() + QStringLiteral("/reminders.json"));
   ASSERT_TRUE(f.open(QIODevice::ReadOnly));
@@ -1347,15 +1390,105 @@ TEST_F(TimeAudit, ManyDeadlinesInOneTickAreEachSentOnceAndRemembered) {
   // The same local task ID can appear in another profile. Each timestamp
   // belongs to this task in this profile, not to the legacy unscoped key.
   for(const Task& scheduled : tasks) {
-    const auto key = QStringLiteral("%1/dl:%2@%3").arg(app_->activeProfileId(), scheduled.id, scheduled.dueAt.toString(Qt::ISODate));
-    EXPECT_TRUE(sent.contains(key)) << key.toStdString();
+    const auto key = QStringLiteral("%1/dl:%2@%3").arg(owner, scheduled.id, scheduled.dueAt.toString(Qt::ISODate));
+    EXPECT_EQ(sent.value(key).toString(), tick.toString(Qt::ISODate)) << key.toStdString();
   }
 
-  // The next minute sends none of them again. (The file is what a restart
-  // reads; its contents are checked above.)
-  const auto& again = QSignalSpy(app_.get(), &AppController::reminderToast);
+  app_->runAutomationAt(tick);
   app_->runAutomationAt(tick.addSecs(60));
-  EXPECT_EQ(again.count(), 0);
+  EXPECT_EQ(sentNow.count(), kDue);
+
+  app_->flushSave();
+  app_.reset();
+  app_ = std::make_unique<AppController>();
+  ASSERT_EQ(app_->activeProfileId(), owner);
+  app_->setAppSettingsJson(settingsJson(n));
+  app_->tasks()->reset(tasks);
+  const QSignalSpy restarted(app_.get(), &AppController::reminderToast);
+  app_->runAutomationAt(tick.addSecs(120));
+  EXPECT_TRUE(restarted.isEmpty());
+  // A new task with the same deadline must still fire.
+  Task extra = tasks.first();
+  extra.id = QStringLiteral("DUE-EXTRA");
+  extra.title = extra.id;
+  app_->tasks()->upsert(extra);
+  app_->runAutomationAt(tick.addSecs(180));
+  ASSERT_EQ(restarted.count(), 1);
+  EXPECT_TRUE(restarted.first().at(1).toString().contains(extra.title));
+}
+
+TEST_F(TimeAudit, DeadlineHistoryIsPrunedOnTheFirstActualDeliveryAtEachClock) {
+  QJsonObject n = quietNotif();
+  n["desktopNotif"] = false;
+  n["deadlineReminders"] = true;
+  n["deadlineLeadHours"] = 24;
+  app_->setAppSettingsJson(settingsJson(n));
+  const auto due = [](const QString& id, const QDateTime& at) {
+    Task t;
+    t.id = id;
+    t.title = id;
+    t.status = QStringLiteral("todo");
+    t.dueAt = at.addSecs(7200);
+    t.dueHasTime = true;
+    return t;
+  };
+  const auto key = [this](const Task& t) {
+    return QStringLiteral("%1/dl:%2@%3").arg(app_->activeProfileId(), t.id, t.dueAt.toString(Qt::ISODate));
+  };
+  const auto history = []() {
+    QFile f(heap::paths::dataDir() + QStringLiteral("/reminders.json"));
+    return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject{};
+  };
+  const QDateTime tick(kMon, QTime(10, 0));
+  const auto edge = tick.addDays(-3);
+  const Task expired = due(QStringLiteral("OLD"), edge.addSecs(-1));
+  const Task boundary = due(QStringLiteral("EDGE"), edge);
+  app_->tasks()->reset({expired});
+  app_->runAutomationAt(edge.addSecs(-1));
+  app_->tasks()->reset({boundary});
+  app_->runAutomationAt(edge);
+  const auto seeded = history();
+  ASSERT_TRUE(seeded.contains(key(expired)));
+  ASSERT_TRUE(seeded.contains(key(boundary)));
+  app_->tasks()->reset({});
+  app_->runAutomationAt(tick);
+  EXPECT_EQ(history(), seeded);
+
+  const Task first = due(QStringLiteral("ONE"), tick);
+  const Task second = due(QStringLiteral("TWO"), tick);
+  const auto earlier = edge.addDays(-1);
+  const Task nested = due(QStringLiteral("REPLAY"), earlier);
+  app_->tasks()->reset({first, second, nested});
+  // While the first notification is on the stack, insert an older delivery
+  // and replay the current tick. The first key must already be visible and
+  // the second delivery must reapply the current three-day cutoff.
+  const QSignalSpy delivered(app_.get(), &AppController::reminderToast);
+  const QObject observer;
+  QObject::connect(
+      app_.get(),
+      &AppController::reminderToast,
+      &observer,
+      [this, earlier, tick]() {
+        app_->runAutomationAt(earlier);
+        app_->runAutomationAt(tick);
+      },
+      Qt::SingleShotConnection);
+  app_->runAutomationAt(tick);
+  EXPECT_EQ(delivered.count(), 3);
+  const auto pruned = history();
+  EXPECT_FALSE(pruned.contains(key(expired)));
+  EXPECT_FALSE(pruned.contains(key(nested)));
+  EXPECT_TRUE(pruned.contains(key(boundary)));
+  EXPECT_TRUE(pruned.contains(key(first)));
+  EXPECT_TRUE(pruned.contains(key(second)));
+  app_->runAutomationAt(tick.addSecs(1));
+  EXPECT_EQ(history(), pruned);
+  const Task next = due(QStringLiteral("NEXT"), tick);
+  app_->tasks()->upsert(next);
+  app_->runAutomationAt(tick.addSecs(2));
+  const auto latest = history();
+  EXPECT_TRUE(latest.contains(key(next)));
+  EXPECT_FALSE(latest.contains(key(boundary)));
 }
 
 // The tick skips tasks by calendar date before any clock arithmetic; the edges
@@ -1436,6 +1569,41 @@ TEST_F(TimeAudit, AStandupOpensItsOwnerAndExpiresWhenItsTimeChanges) {
   EXPECT_EQ(requests.count(), 1);
   app_->setActiveProfileId(owner);
   app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, OnlyTodaysTimedStandupOverridesTheDefaultReminder) {
+  QJsonObject n = quietNotif();
+  n["standupReminder"] = true;
+  n["meetingLead"] = 5;
+  const QJsonObject cal{{"standupTime", "10:00"}};
+  app_->setAppSettingsJson(settingsJson(n, cal));
+
+  CalEvent event;
+  event.id = QStringLiteral("calendar-standup");
+  event.type = QStringLiteral("standup");
+  event.title = QStringLiteral("Team sync");
+  event.date = kMon;
+  event.start = 11;
+  event.end = 11.25;
+  event.profileId = app_->activeProfileId();
+  event.rrule = QStringLiteral("FREQ=DAILY;COUNT=2");
+  app_->events()->reset({event});
+  QSignalSpy spy(app_.get(), &AppController::notification);
+
+  app_->runAutomationAt(QDateTime(kMon, QTime(9, 57)));
+  EXPECT_TRUE(spy.isEmpty()) << "the calendar matters even with meeting notifications disabled";
+  n["meetingReminders"] = true;
+  app_->setAppSettingsJson(settingsJson(n, cal));
+  app_->runAutomationAt(QDateTime(kMon.addDays(1), QTime(9, 57)));
+  EXPECT_TRUE(spy.isEmpty()) << "the second occurrence also overrides the default standup";
+  app_->runAutomationAt(QDateTime(kMon.addDays(1), QTime(10, 57)));
+  ASSERT_EQ(spy.count(), 1);
+  EXPECT_EQ(spy.takeFirst().at(2).toString(), "meeting");
+
+  app_->runAutomationAt(QDateTime(kMon.addDays(2), QTime(9, 57)));
+  app_->runAutomationAt(QDateTime(kMon.addDays(2), QTime(9, 58)));
+  ASSERT_EQ(spy.count(), 1) << "yesterday's occurrence does not suppress today's reminder";
+  EXPECT_EQ(spy.takeFirst().at(2).toString(), "standup");
 }
 
 TEST_F(TimeAudit, NoStandupOnAWeekend) {

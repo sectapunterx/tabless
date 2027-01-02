@@ -95,9 +95,14 @@ Rectangle {
     property bool taskScope: false
     property string previousQuery: ""
     property int afterTaskRemoval: -1
-    property bool taskNotesActive: root.visible && !root.docs
+    // The list itself may be folded on a narrow screen. The current
+    // workspace still needs its page tree and keyboard navigation.
+    property bool workspaceVisible: root.visible
+    readonly property bool taskNotesActive: root.workspaceVisible && !root.docs
     property var reader: null
     property var taskRows: []
+    property int taskNoteCount: 0
+    readonly property bool _countOnly: !root.taskScope && !root.filter.trim()
     property string taskCursor: ""
     readonly property string quickDraft: !root.docs && root.visible && AppController.activeProfileId
         && WorkContext.revision >= 0 ? AppController.quickNoteDraft().text || "" : ""
@@ -213,7 +218,10 @@ Rectangle {
         const hideAddress = r.kind === "ref" && (what.length > 92 || /[?#@]/.test(what));
         AppController.showToast(hideAddress ? I18n.t("docs.addressCopied") : I18n.t("docs.toast.copied").arg(what));
     }
-    function editItem(kind, data) { docDialog.openFor(kind, data); }
+    function editItem(kind, data) {
+        if (!root._docDialog) root._docDialog = root._docDialogFactory.createObject(root);
+        root._docDialog.openFor(kind, data);
+    }
 
     // Never use the position alone as the identity of a saved draft,
     // a palette result or the snippet on screen. Parsing is shared with
@@ -395,11 +403,12 @@ Rectangle {
     function newPage() { root.createPageRequested(""); }
     property bool addingLink: false
     readonly property bool linkDirty: root.addingLink && (address.text.length > 0 || linkTitle.text.length > 0)
-    readonly property bool docsDirty: root.linkDirty || (docDialog.visible && docDialog.dirty)
+    readonly property bool docsDirty: root.linkDirty || (!!root._docDialog && root._docDialog.dirty)
     function snapshotDrafts() {
         return {
             link: root.linkDirty ? [address.text, linkTitle.text] : null,
-            dialog: docDialog.dirty ? { kind: docDialog.kind, at: docDialog.at, fields: docDialog.fields() } : null
+            dialog: root._docDialog && root._docDialog.dirty
+                ? { kind: root._docDialog.kind, at: root._docDialog.at, fields: root._docDialog.fields() } : null
         };
     }
     function restoreDrafts(state) {
@@ -409,21 +418,17 @@ Rectangle {
             linkTitle.text = state.link[1];
         }
         if (state.dialog) {
-            docDialog.openFor(state.dialog.kind, state.dialog.at);
-            const fields = JSON.parse(state.dialog.fields);
-            f1.text = fields[0];
-            f2.text = fields[1];
-            f3.text = fields[2];
-            codeArea.text = fields[3];
+            root.editItem(state.dialog.kind, state.dialog.at);
+            root._docDialog.restoreFields(JSON.parse(state.dialog.fields));
         }
     }
     function resetDrafts() {
         discard.close();
-        docDialog.close();
+        root._docDialog?.close();
         removeBranch.close();
-        renamePopup.close();
-        pageRenamePopup.close();
-        folderPopup.close();
+        root._renamePopup?.close();
+        root._pageRenamePopup?.close();
+        root._folderPopup?.close();
         // A native Save As panel can outlive a profile switch. Never
         // resolve an old id against the newly active workspace.
         noteExportDialog.noteId = "";
@@ -568,7 +573,7 @@ Rectangle {
         const pages = [];
         if (root.mode === "docs") {
             const tree = root._pageTree();
-            if (JSON.stringify(root.pages) !== JSON.stringify(tree)) root.pages = tree;
+            if (!root._sameRows(root.pages, tree)) root.pages = tree;
             const pageHits = needle.length ? new Set(AppController.docPagesMatching(needle)) : null;
             for (const p of tree) {
                 if (pageHits && !pageHits.has(p.id) && !has(p.path)) continue;
@@ -610,8 +615,26 @@ Rectangle {
     // rebuild that changes nothing is not handed to the view at all, and one
     // that does keeps the scroll position.
     property var rows: []
-    property string _rowsKey: ""
     property bool _rebuildQueued: false
+    // The catalog and note metadata contain scalar fields. Compare those
+    // fields in place instead of retaining a JSON copy of every search
+    // result (including the full source of all matching snippets).
+    function _sameRows(a, b) {
+        if (a.length !== b.length) return false;
+        function sameRow(left, right) {
+            const keys = Object.keys(left);
+            if (keys.length !== Object.keys(right).length) return false;
+            for (const key of keys) {
+                if (left[key] === right[key]) continue;
+                if (key === "note" && right.note && sameRow(left.note, right.note)) continue;
+                return false;
+            }
+            return true;
+        }
+        for (let i = 0; i < a.length; ++i)
+            if (!sameRow(a[i], b[i])) return false;
+        return true;
+    }
     function rebuildNow() {
         root._rebuildQueued = false;
         if (filterTimer) filterTimer.stop();
@@ -619,12 +642,10 @@ Rectangle {
         // whole notebook for every query while its rows are hidden.
         if (root.taskScope && !root.docs) return;
         const next = root.buildRows();
-        const key = JSON.stringify(next);
-        if (key === root._rowsKey) return;
+        if (root._sameRows(root.rows, next)) return;
         const y = list.contentY;
         const selected = root.docs ? root.displayRows[list.currentIndex] : null;
         const selectedId = selected && selected.kind === "page" ? selected.id : "";
-        root._rowsKey = key;
         root.rows = next;
         if (selectedId) list.currentIndex = root.displayRows.findIndex(r => r.id === selectedId);
         else if (selected && selected.catalogKey)
@@ -634,7 +655,15 @@ Rectangle {
     function scheduleRebuild() {
         if (root._rebuildQueued) return;
         root._rebuildQueued = true;
-        Qt.callLater(root.rebuildNow);
+        if (root.workspaceVisible) Qt.callLater(root._runQueuedRebuild);
+    }
+    // Hold model notifications while away. Commands may still consume
+    // the queued change synchronously before the next paint.
+    onWorkspaceVisibleChanged: if (root.workspaceVisible) root._runQueuedRebuild()
+    function _runQueuedRebuild() {
+        // Enter may have consumed this request synchronously. A later
+        // query with its own debounce must keep its delay as well.
+        if (root._rebuildQueued && root.workspaceVisible && !filterTimer.running) root.rebuildNow();
     }
     // Refresh task notes independently. Ordinary note edits and the
     // running timer must not trigger full-text searches through task logs.
@@ -647,6 +676,7 @@ Rectangle {
         if (clear || !root.taskNotesActive) {
             root.pendingTaskKey = "";
             root.taskRows = [];
+            root.taskNoteCount = 0;
         }
         if (!root.taskNotesActive) return;
         root.taskSearchBusy = true;
@@ -655,13 +685,14 @@ Rectangle {
     Timer {
         id: taskSearchTimer
         interval: root.filter.trim().length ? 90 : 0
-        onTriggered: taskSearch.search(AppController.tasks, AppController.activeProfileId, root.filter)
+        onTriggered: taskSearch.search(AppController.tasks, AppController.activeProfileId, root.filter, root._countOnly)
     }
     TaskNoteSearch {
         id: taskSearch
-        onReady: hits => {
+        onReady: (hits, count) => {
             root.taskSearchBusy = false;
             if (!root.taskNotesActive) return;
+            root.taskNoteCount = count;
             const previousOffset = list.contentY - list.originY;
             const preserveScroll = root.taskScope && root.taskRows.length > 0;
             root.taskRows = hits;
@@ -699,12 +730,16 @@ Rectangle {
             if (root.taskScope && !root.taskCursor && hits.length) root.showTaskNote(hits[0], false);
             const action = root.pendingTaskKey;
             root.pendingTaskKey = "";
-            if (action && filterField.activeFocus) {
+            if (action && (filterField.activeFocus || (root.taskScope && list.activeFocus))) {
                 if (action === "open") root._openFirstHit();
+                else if (action === "next") root.step(1);
                 else root.enterResults(action === "last");
             }
         }
     }
+    // A real query already includes task previews in the ordinary list.
+    // Otherwise only build them while browsing the dedicated group.
+    onTaskScopeChanged: if (!root.filter.trim()) root.refreshTaskNotes(true)
     onTaskNotesActiveChanged: {
         if (!root.taskNotesActive) root.leaveTaskNotes(false);
         root.refreshTaskNotes(true);
@@ -911,8 +946,16 @@ Rectangle {
         const row = m.indexOfId(AppController.activeNoteId);
         if (row < 0) return;
         const idx = m.index(row, 0);
-        renamePopup.openFor(AppController.activeNoteId, String(m.data(idx, m.roleOf("title")) || ""),
-                            String(m.data(idx, m.roleOf("folder")) || ""));
+        root.renameNote(AppController.activeNoteId, String(m.data(idx, m.roleOf("title")) || ""),
+                        String(m.data(idx, m.roleOf("folder")) || ""));
+    }
+    function renameNote(id, title, folder) {
+        if (!root._renamePopup) root._renamePopup = root._renamePopupFactory.createObject(root);
+        root._renamePopup.openFor(id, title, folder);
+    }
+    function renameFolder(folder) {
+        if (!root._folderPopup) root._folderPopup = root._folderPopupFactory.createObject(root);
+        root._folderPopup.openFor(folder);
     }
     // F2 over a doc page renames the page, not the note behind it
     // (IDIOT-KNOW-4).
@@ -920,10 +963,17 @@ Rectangle {
         const m = AppController.docPages;
         const row = m.indexOfId(id);
         if (row < 0) return;
-        pageRenamePopup.openFor(id, String(m.data(m.index(row, 0), m.roleOf("title")) || ""));
+        if (!root._pageRenamePopup) root._pageRenamePopup = root._pageRenamePopupFactory.createObject(root);
+        root._pageRenamePopup.openFor(id, String(m.data(m.index(row, 0), m.roleOf("title")) || ""));
     }
     function takeFocus() { list.forceActiveFocus(); }
     readonly property bool listFocused: list.activeFocus
+    // Build the action list on the first click or Menu key. The delegate
+    // owns it, so a row leaving the model also retires its open actions.
+    function menuFor(row) {
+        if (!row.menu) row.menu = row.menuComponent.createObject(row);
+        return row.menu;
+    }
     function openCursorMenu() {
         if (!root.visible) return;
         // In Docs, arrows select without opening. Keep this explicit choice
@@ -1113,7 +1163,10 @@ Rectangle {
         const exact = root.rows.find(r => r.kind === "note" && r.note.title.toLowerCase() === q);
         if (!root.taskScope && exact) { root.openNoteHit(exact.note); return; }
         if (root.draftMatches && q) { root.openQuickDraft(); return; }
-        if ((q || root.taskScope) && root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = "open"; return; }
+        if ((q || root.taskScope) && root.taskSearchBusy && (filterField.activeFocus || (root.taskScope && list.activeFocus))) {
+            root.pendingTaskKey = "open";
+            return;
+        }
         if (root.tasksExpanded) { root.showTaskNote(root.taskRows[0], true); return; }
         const match = root.rows.find(r => r.kind === "note");
         if (match) root.openNoteHit(match.note);
@@ -1124,7 +1177,7 @@ Rectangle {
             draftAction.forceActiveFocus(Qt.TabFocusReason);
             return;
         }
-        if (root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = last ? "last" : "first"; return; }
+        if (!root._countOnly && root.taskSearchBusy && filterField.activeFocus) { root.pendingTaskKey = last ? "last" : "first"; return; }
         if (!root.displayRows.length) return;
         const i = last ? root.displayRows.length - 1 : root.displayRows.findIndex(r => r.kind !== "header");
         const row = root.displayRows[i];
@@ -1156,6 +1209,10 @@ Rectangle {
         if (root.docs || root.taskScope || (root.tasksExpanded && !notesOnly)) {
             if (root._rebuildQueued) root.rebuildNow();
             if (delta === 0) return;
+            if (root.taskScope && root.taskSearchBusy && !root.taskRows.length && list.activeFocus) {
+                root.pendingTaskKey = delta > 0 ? "next" : "first";
+                return;
+            }
             const at = root.docs ? list.currentIndex : root.displayRows.findIndex(r =>
                 root.taskCursor ? r.kind === "taskNote" && r.id === root.taskCursor
                                 : r.kind === "note" && r.note.id === AppController.activeNoteId);
@@ -1198,11 +1255,13 @@ Rectangle {
     // The labels in notes (APP-320), as chips that filter by the tag: read
     // a moment after the notes change, never from the row build.
     property int _tagRev: 0
-    readonly property var tagChips: root.visible && root._tagRev >= 0 && !root.docs && !root.taskScope
+    readonly property bool _showTags: root.visible && !root.docs && !root.taskScope
+    readonly property var tagChips: root._showTags && root._tagRev >= 0
         ? AppController.noteTagCounts().slice(0, 12) : []
     Timer { id: tagTimer; interval: 400; onTriggered: root._tagRev++ }
     Connections {
         target: AppController.notes
+        enabled: root._showTags
         function onRowsInserted() { tagTimer.restart() }
         function onRowsRemoved() { tagTimer.restart() }
         function onDataChanged() { tagTimer.restart() }
@@ -1215,6 +1274,7 @@ Rectangle {
     }
     Connections {
         target: AppController
+        enabled: root._showTags
         function onNotesStateChanged() { tagTimer.restart() }
     }
     Connections {
@@ -1406,13 +1466,13 @@ Rectangle {
             objectName: "knowledge-new-snippet"
             visible: root.docs && root.docTab === "snippet"
             text: I18n.t("knowledge.snippet.new")
-            onClicked: docDialog.openFor("snippet", ({ idx: -1 }))
+            onClicked: root.editItem("snippet", ({ idx: -1 }))
         }
         PillButton {
             objectName: "knowledge-new-contact"
             visible: root.docs && root.docTab === "contact"
             text: I18n.t("knowledge.contact.new")
-            onClicked: docDialog.openFor("contact", ({ idx: -1 }))
+            onClicked: root.editItem("contact", ({ idx: -1 }))
         }
 
         Rectangle {
@@ -1691,7 +1751,7 @@ Rectangle {
         // without having to know where the text was written.
         Rectangle {
             objectName: "task-notes-group"
-            visible: !root.docs && !root.taskScope && root.taskRows.length > 0
+            visible: !root.docs && !root.taskScope && root.taskNoteCount > 0
             Layout.fillWidth: true
             implicitHeight: Math.max(Theme.px(32), taskGroupTitle.implicitHeight + 2 * Theme.spSm)
             radius: Theme.radiusMd
@@ -1718,7 +1778,7 @@ Rectangle {
                     color: Theme.text
                 }
                 Text {
-                    text: String(root.taskRows.length)
+                    text: String(root.taskNoteCount)
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     color: Theme.textMuted
@@ -1728,7 +1788,7 @@ Rectangle {
             ClickArea {
                 id: taskToggle
                 objectName: root.taskScope ? "" : "task-notes-toggle"
-                label: taskGroupTitle.text + " · " + root.taskRows.length
+                label: taskGroupTitle.text + " · " + root.taskNoteCount
                 showTip: false
                 onActivated: root.toggleTaskNotes()
                 Keys.onDownPressed: {
@@ -1741,7 +1801,7 @@ Rectangle {
         EmptyState {
             objectName: "notes-empty"
             // No notes, even with pinned links and snippets listed (R3-134).
-            visible: !root.taskScope && !root.draftMatches && root.displayRows.length === 0 && !root.taskSearchBusy && !root.taskRows.length
+            visible: !root.taskScope && !root.draftMatches && root.displayRows.length === 0 && !root.taskSearchBusy && !root.taskNoteCount
                 && !root.firstLink && !(root.docs && root.docTab === "page" && !root.filter)
             Layout.fillWidth: true
             Layout.topMargin: root.fullList && !root.compact ? Theme.px(74) : Theme.sp2xl
@@ -1908,17 +1968,17 @@ Rectangle {
                     }
                     // A folder header is the folder: right-click renames it or
                     // removes it (its notes move up a level, none are lost).
+                    property AppMenu menu: null
                     MouseArea {
                         anchors.fill: parent
                         enabled: (headerItem.rowData.folder || "").length > 0
                         acceptedButtons: Qt.RightButton
-                        onClicked: folderMenu.popup()
+                        onClicked: root.menuFor(headerItem).popup()
                     }
-                    AppMenu {
-                        id: folderMenu
+                    readonly property Component menuComponent: AppMenu {
                         AppMenuItem {
                             text: I18n.t("notes.folder.rename")
-                            onTriggered: folderPopup.openFor(headerItem.rowData.folder)
+                            onTriggered: root.renameFolder(headerItem.rowData.folder)
                         }
                         AppMenuSeparator {}
                         AppMenuItem {
@@ -1950,7 +2010,8 @@ Rectangle {
                     radius: Theme.radiusMd
                     color: current ? Theme.workFill : drowCA.hovered ? Theme.surfaceCardHover : "transparent"
                     border.color: current ? Theme.workEdge : "transparent"
-                    function openMenu() { docMenu.popup(drow, Theme.spXl, drow.height / 2); }
+                    property AppMenu menu: null
+                    function openMenu() { root.menuFor(drow).popup(drow, Theme.spXl, drow.height / 2); }
                     FocusRing {
                         visible: list.activeFocus && list.currentItem === drow.parent
                         anchors.margins: Theme.spXs
@@ -2122,10 +2183,9 @@ Rectangle {
                         anchors.fill: parent
                         enabled: drow.rowData.kind !== undefined
                         acceptedButtons: Qt.RightButton
-                        onClicked: docMenu.popup()
+                        onClicked: root.menuFor(drow).popup()
                     }
-                    AppMenu {
-                        id: docMenu
+                    readonly property Component menuComponent: AppMenu {
                         AppMenuItem {
                             objectName: "knowledge-item-open"
                             visible: drow.rowData.kind === "ref"
@@ -2165,7 +2225,7 @@ Rectangle {
                             visible: drow.rowData.kind === "page"
                             height: visible ? implicitHeight : 0
                             text: I18n.t("notes.rename")
-                            onTriggered: pageRenamePopup.openFor(drow.rowData.id, drow.rowData.name || "")
+                            onTriggered: root.renamePage(drow.rowData.id)
                         }
                         AppMenuItem {
                             visible: drow.rowData.kind === "page"
@@ -2179,7 +2239,7 @@ Rectangle {
                             visible: drow.rowData.kind !== "page"
                             height: visible ? implicitHeight : 0
                             text: I18n.t("knowledge.edit")
-                            onTriggered: docDialog.openFor(drow.rowData.kind, drow.rowData)
+                            onTriggered: root.editItem(drow.rowData.kind, drow.rowData)
                         }
                         AppMenuItem {
                             objectName: "knowledge-item-delete"
@@ -2206,7 +2266,8 @@ Rectangle {
                     readonly property string summary: rowData.excerpt || ""
                     height: taskContent.implicitHeight + 2 * Theme.spMd
                     radius: Theme.radiusMd
-                    color: selected ? Theme.workFill : over.hovered || taskMenu.opened ? Theme.panel2 : "transparent"
+                    property AppMenu menu: null
+                    color: selected ? Theme.workFill : over.hovered || entry.menu?.opened ? Theme.panel2 : "transparent"
                     Accessible.role: Accessible.ListItem
                     Accessible.name: summary
                     Accessible.description: caption
@@ -2218,8 +2279,9 @@ Rectangle {
                         list.forceActiveFocus(Qt.OtherFocusReason);
                         root.showTaskNote(rowData, false);
                         if (!root.reader || !root.reader.flush()) return;
-                        taskMenu.expected = root.reader.buffer.savedText;
-                        taskMenu.popup(entry, x, y);
+                        const actions = root.menuFor(entry);
+                        actions.expected = root.reader.buffer.savedText;
+                        actions.popup(entry, x, y);
                     }
                     HoverHandler { id: over }
                     FocusRing {
@@ -2295,7 +2357,7 @@ Rectangle {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        readonly property bool peek: containsMouse && !pressed && !entry.selected && !taskMenu.opened
+                        readonly property bool peek: containsMouse && !pressed && !entry.selected && !entry.menu?.opened
                             && !list.moving && !trashRepeat.running && !!entry.rowData.id
                             && entry.rowData.profile === AppController.activeProfileId
                         onPeekChanged: {
@@ -2342,12 +2404,12 @@ Rectangle {
                         shortcutId: entry.selected && list.activeFocus ? "notes.delete" : ""
                         glyph: "trash"
                         danger: true
-                        visible: over.hovered || taskMenu.opened || focused
+                        visible: over.hovered || entry.menu?.opened || focused
                             || (entry.selected && list.activeFocus && AppController.keyboardNavigation)
                         enabled: root.canClickTrash && (entry.selected || !root.taskSearchBusy)
                         onActivated: root.removeTaskNote(entry.rowData, "", true)
                     }
-                    AppMenu {
+                    readonly property Component menuComponent: AppMenu {
                         id: taskMenu
                         property string expected: ""
                         onClosed: expected = ""
@@ -2417,11 +2479,11 @@ Rectangle {
                     Accessible.name: row.note.title || ""
                     Accessible.selected: row.current
                     Accessible.description: row.detail
-                    readonly property alias menu: rowMenu
+                    property AppMenu menu: null
                     // The row sits in a Loader, the ListView's delegate.
                     readonly property bool listFocused: !!row.parent && !!row.parent.ListView.view
                                                         && row.parent.ListView.view.activeFocus
-                    function openMenu() { rowMenu.popup(row, Theme.spXl, row.height / 2); }
+                    function openMenu() { root.menuFor(row).popup(row, Theme.spXl, row.height / 2); }
                     FocusRing {
                         anchors.margins: 0
                         radius: row.radius
@@ -2517,7 +2579,7 @@ Rectangle {
                             dragGhost.overTitle = "";
                         }
                         onClicked: (mouse) => {
-                            if (mouse.button === Qt.RightButton) rowMenu.popup();
+                            if (mouse.button === Qt.RightButton) root.menuFor(row).popup();
                             else if (root.filter.trim().length) root.openNoteHit(row.note);
                             else root.noteActivated(row.note.id);
                         }
@@ -2557,8 +2619,7 @@ Rectangle {
 
                     // The note's menu (R2-062, sheet X/N-Menus-Other). Merging
                     // stays on drag and drop: a row dropped on another.
-                    AppMenu {
-                        id: rowMenu
+                    readonly property Component menuComponent: AppMenu {
                         objectName: "note-row-menu"
                         AppMenuHeader {
                             text: I18n.t("notes.menu.header").arg(row.note.title || "")
@@ -2578,7 +2639,7 @@ Rectangle {
                             objectName: "note-menu-rename"
                             text: I18n.t("notes.menu.rename")
                             shortcutId: "notes.rename"
-                            onTriggered: renamePopup.openFor(row.note.id, row.note.title, row.note.folder)
+                            onTriggered: root.renameNote(row.note.id, row.note.title, row.note.folder)
                         }
                         AppMenuItem {
                             objectName: "note-menu-copy-link"
@@ -2646,7 +2707,8 @@ Rectangle {
         }
     }
 
-    QQC.Dialog {
+    property var _folderPopup: null
+    readonly property Component _folderPopupFactory: QQC.Dialog {
         PopupArrival { popup: folderPopup }
         id: folderPopup
         objectName: "note-folder-rename"
@@ -2777,7 +2839,8 @@ Rectangle {
     }
 
     // F2 and the page menu rename the selected page.
-    QQC.Dialog {
+    property var _pageRenamePopup: null
+    readonly property Component _pageRenamePopupFactory: QQC.Dialog {
         PopupArrival { popup: pageRenamePopup }
         id: pageRenamePopup
         objectName: "knowledge-page-rename"
@@ -2824,7 +2887,8 @@ Rectangle {
 
     // A snippet (title, language, code), a link (title, ref, URL) or a
     // contact (name, role, Mattermost handle): new or edited, one dialog.
-    QQC.Dialog {
+    property var _docDialog: null
+    readonly property Component _docDialogFactory: QQC.Dialog {
         PopupArrival { popup: docDialog }
         id: docDialog
         objectName: "knowledge-doc-dialog"
@@ -2832,6 +2896,12 @@ Rectangle {
         property string owner: ""
         readonly property bool compact: !!parent && parent.height < Theme.px(580)
         function fields() { return JSON.stringify([f1.text, f2.text, f3.text, codeArea.text]); }
+        function restoreFields(values) {
+            f1.text = values[0];
+            f2.text = values[1];
+            f3.text = values[2];
+            codeArea.text = values[3];
+        }
         readonly property bool dirty: docDialog.visible && docDialog.fields() !== docDialog.initialFields
         function cancelDraft() {
             if (docDialog.dirty) discard.ask(() => docDialog.close());
@@ -3050,7 +3120,8 @@ Rectangle {
 
     // Rename and re-file in one place: they are the same edit as far as the
     // reader is concerned — what this note is called and where it lives.
-    QQC.Dialog {
+    property var _renamePopup: null
+    readonly property Component _renamePopupFactory: QQC.Dialog {
         PopupArrival { popup: renamePopup }
         id: renamePopup
         objectName: "note-rename"

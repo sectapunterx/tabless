@@ -15,12 +15,15 @@ ColumnLayout {
     visible: root.available && (root.offerWhenEmpty || !!root.link)
     spacing: Theme.spXs
     function choose() {
-        if (!root.available || waitingPicker.visible) return;
+        if (!root.available || picker.visible) return;
+        const waitingPicker = picker.obtain();
         waitingPicker.owner = root.profileId;
         waitingPicker.target = root.taskId;
         waitingPicker.open_();
     }
     function cancelPick() {
+        const waitingPicker = picker.instance;
+        if (!waitingPicker) return;
         waitingPicker.owner = "";
         waitingPicker.target = "";
         waitingPicker.close();
@@ -76,21 +79,25 @@ ColumnLayout {
             onClicked: if (root.link && root.visible) AppController.clearWaitingOn(root.taskId)
         }
     }
-    PersonPicker {
-        id: waitingPicker
-        objectName: "te-waiting-picker"
-        property string owner
-        property string target
-        pickOnly: true
-        title: I18n.t("waiting.pickTitle")
-        onPersonPicked: personId => {
-            if (root.available && owner === root.profileId && target === root.taskId)
-                AppController.setWaitingOn(target, personId);
-            root.cancelPick();
+    PopupSlot {
+        id: picker
+        host: root
+        factory: PersonPicker {
+            id: waitingPicker
+            objectName: "te-waiting-picker"
+            property string owner
+            property string target
+            pickOnly: true
+            title: I18n.t("waiting.pickTitle")
+            onPersonPicked: personId => {
+                if (root.available && owner === root.profileId && target === root.taskId)
+                    AppController.setWaitingOn(target, personId);
+                root.cancelPick();
+            }
+            // PersonPicker closes before emitting personPicked, even without
+            // motion. Invalidate an abandoned picker after that synchronous turn.
+            onClosed: forgetOwner.restart()
+            Timer { id: forgetOwner; interval: 0; onTriggered: if (!waitingPicker.visible) root.cancelPick() }
         }
-        // PersonPicker closes before emitting personPicked, even without
-        // motion. Invalidate an abandoned picker after that synchronous turn.
-        onClosed: forgetOwner.restart()
-        Timer { id: forgetOwner; interval: 0; onTriggered: if (!waitingPicker.visible) root.cancelPick() }
     }
 }

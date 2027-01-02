@@ -68,6 +68,7 @@ TestCase {
         first.forceActiveFocus();
         keyClick(Qt.Key_C, Qt.ControlModifier);
         compare(AppController.clipboardPlainText(), "@" + ids[0]);
+        verify(!findChild(panel, "person-menu"), "Ctrl+C should not build the menu");
         const people = createTemporaryQmlObject('import TodoCpp; PeopleDialog { }', host);
         const find = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "addRequested" }', host);
         find.target = people;
@@ -82,6 +83,7 @@ TestCase {
         compare(find.count, 1, "use the existing contact picker");
         keyClick(Qt.Key_C, Qt.ControlModifier);
         compare(AppController.clipboardPlainText(), "@" + ids[1]);
+        verify(!findChild(people, "person-menu"), "showing a contact and copying its handle are independent of the menu");
         const question = findChild(people, "people-dialog-question");
         question.selectAll();
         compare(question.selectedText, "Check <retry> & logs");
@@ -114,6 +116,14 @@ TestCase {
             AppController.copyToClipboard("sentinel");
             menu.copyContact(old);
             compare(AppController.clipboardPlainText(), "sentinel");
+            menu.openFor(old);
+            compare(menu.popup, null, "an old row must not open another profile's contact");
+            menu.openFor(AppController.personById(id));
+            const popup = menu.popup;
+            tryCompare(popup, "opened", true);
+            AppController.activeProfileId = original;
+            tryCompare(popup, "visible", false);
+            verify(!popup.person.id);
         } finally {
             AppController.activeProfileId = original;
             AppController.deleteProfile(other);
@@ -762,8 +772,9 @@ TestCase {
 
     function test_person_menu_confirms_the_exact_contact_and_detects_a_changed_question() {
         const id = person("Pingprobe Name", "Old question");
-        const menu = createTemporaryQmlObject('import TodoCpp; PersonMenu { }', host);
-        menu.openFor({ id });
+        const actions = createTemporaryQmlObject('import TodoCpp; PersonMenu { }', host);
+        actions.openFor({ id });
+        const menu = actions.popup;
         tryCompare(menu, "opened", true);
         const item = findChild(menu, "person-menu-delete");
         item.triggered();
@@ -774,7 +785,8 @@ TestCase {
         keyClick(Qt.Key_Escape);
         tryCompare(prompt, "visible", false);
         verify(!!AppController.personById(id).id);
-        menu.openFor({ id });
+        actions.openFor({ id });
+        compare(actions.popup, menu);
         tryCompare(menu, "opened", true);
         const draft = AppController.personById(id);
         draft.question = "More recent";
@@ -934,6 +946,7 @@ TestCase {
         tryVerify(() => row(b, ada) !== null && row(b, bob) !== null, 1000);
 
         // The menu says "Готово" with its key.
+        verify(!findChild(b, "person-menu"));
         mouseClick(findChild(row(b, ada), "sidebar-ping-open"), 20, 10, Qt.RightButton);
         const menu = findChild(b, "person-menu");
         tryVerify(() => menu.opened, 1000, "no menu on a right click");

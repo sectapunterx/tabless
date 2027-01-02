@@ -12,19 +12,25 @@
 #include "notes/MeetingNotes.h"
 #include "notes/NoteGraph.h"
 #include "notes/VaultReview.h"
+#include "platform/Paths.h"
 #include "storage/Attachments.h"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSaveFile>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -32,10 +38,14 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 
 #include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdio>
 
 namespace {
 
@@ -114,6 +124,50 @@ class KnowAuditTest : public ::testing::Test {
     summary.insert("token", req);
     return summary;
   }
+
+  void grantImportedFiles(QStringList& ids) const {
+    ASSERT_TRUE(heap::paths::dataDirOverridden());
+    ASSERT_EQ(app_->dataDir(), heap::paths::dataDir());
+    // Populate only this run's throwaway registry, as if the user had
+    // approved each imported path. Never grant a real file or profile.
+    const auto root = QFileInfo(path("tree")).canonicalFilePath();
+    ASSERT_FALSE(root.isEmpty());
+    QSettings grants(app_->dataDir() + "/vault-live.ini", QSettings::IniFormat);
+    for(const Note& note : app_->notes()->items()) {
+      const auto key = (app_->activeProfileId() + QChar(0) + note.id).toUtf8();
+      const auto opaque = QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex());
+      ASSERT_FALSE(grants.contains(opaque));
+      grants.setValue(opaque, QStringList{note.vaultSource, QDir(root).filePath(note.vaultPath)});
+      ids.append(note.id);
+    }
+    grants.sync();
+    ASSERT_EQ(grants.status(), QSettings::NoError);
+  }
+
+  // Dispatch a real fallback read without delivering its queued result.
+  // The caller can now revoke access or switch profiles deterministically.
+  void beginVaultBatch(const QStringList& ids) {
+    auto* timer = app_->findChild<QTimer*>("vaultWatchFallback");
+    auto* queue = app_->findChild<QTimer*>("vaultWatchQueue");
+    ASSERT_NE(timer, nullptr);
+    ASSERT_NE(queue, nullptr);
+    auto* watcher = timer->parent()->findChild<QFileSystemWatcher*>();
+    ASSERT_NE(watcher, nullptr);
+    for(const auto& id : ids) {
+      const auto source = QDir::fromNativeSeparators(app_->vaultFileInfo(id).value("path").toString());
+      ASSERT_TRUE(watcher->removePath(source));
+      QSaveFile file(source);
+      const auto bytes = app_->noteBody(id).toUtf8() + " edited";
+      ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+      ASSERT_EQ(file.write(bytes), bytes.size());
+      ASSERT_TRUE(file.commit());
+    }
+    ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    ASSERT_TRUE(queue->isActive());
+    queue->stop();
+    ASSERT_TRUE(QMetaObject::invokeMethod(queue, "timeout", Qt::DirectConnection));
+  }
+
   std::unique_ptr<AppController> app_;
 };
 
@@ -1496,6 +1550,142 @@ TEST_F(KnowAuditTest, VaultReviewAndExportStayWithTheOriginalTeam) {
   app_->deleteProfile(other);
 }
 
+// Manual profile on local storage. Use the same test file in both builds.
+// 10000 covers a real folder import with one explicitly linked file.
+// 10000-watch additionally restores a large set of existing local grants.
+TEST_F(KnowAuditTest, LiveVaultTenThousandFiles) {
+  const auto mode = qEnvironmentVariable("TABLESS_VAULT_PROFILE");
+  if(mode != "10000" && mode != "10000-watch") {
+    GTEST_SKIP() << "Set TABLESS_VAULT_PROFILE=10000 or 10000-watch for the isolated disk benchmark";
+  }
+  ASSERT_TRUE(heap::paths::dataDirOverridden());
+  ASSERT_EQ(app_->dataDir(), heap::paths::dataDir());
+  constexpr int files = 10000;
+  for(int folder = 0; folder < 100; ++folder) {
+    const auto here = path(QStringLiteral("tree/project-%1").arg(folder));
+    ASSERT_TRUE(QDir().mkpath(here));
+    for(int n = 0; n < 100; ++n) {
+      const auto number = folder * 100 + n;
+      QFile f(here + QStringLiteral("/Entry-%1.md").arg(number));
+      const auto bytes = QByteArray("# Entry-") + QByteArray::number(number) +
+                         "\n\n## Release checklist\n\n- [ ] Run tests\n- [x] Review changes\n\n`git status`\n";
+      ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+      ASSERT_EQ(f.write(bytes), bytes.size());
+    }
+  }
+
+  QElapsedTimer phase;
+  qint64 last = 0;
+  qint64 worstGap = 0;
+  int ticks = 0;
+  QTimer beat;
+  beat.setTimerType(Qt::PreciseTimer);
+  beat.setInterval(10);
+  const auto sample = [&] {
+    const auto now = phase.elapsed();
+    worstGap = std::max(worstGap, now - last);
+    last = now;
+  };
+  QObject::connect(&beat, &QTimer::timeout, &beat, [&] {
+    sample();
+    ++ticks;
+  });
+  const auto begin = [&] {
+    last = worstGap = 0;
+    ticks = 0;
+    phase.start();
+    beat.start();
+  };
+  const auto report = [&](const char* name) {
+    beat.stop();
+    sample();  // Include synchronous calls and the final UI-side apply.
+    std::printf("[vault] files=%d phase=%s ms=%lld max_event_gap_ms=%lld ticks=%d\n",
+                files,
+                name,
+                static_cast<long long>(last),
+                static_cast<long long>(worstGap),
+                ticks);
+    EXPECT_EQ(std::fflush(stdout), 0);
+  };
+  QSignalSpy resets(app_->notes(), &QAbstractItemModel::modelReset);
+  QSignalSpy ready(app_.get(), &AppController::vaultRequestReady);
+  const auto folder = url("tree");
+  const auto scan = [&](bool first) {
+    begin();
+    const auto preview = app_->requestVaultPreview(folder, {});
+    ASSERT_FALSE(preview.isEmpty());
+    ASSERT_TRUE(ready.wait(180000));
+    report(first ? "preview" : "rescan_preview");
+    const auto planned = ready.takeFirst();
+    ASSERT_EQ(planned.at(0).toString(), preview);
+    ASSERT_EQ(planned.at(1).toMap().value(first ? "imported" : "unchanged").toInt(), files);
+    begin();
+    const auto request = app_->confirmVaultImport(preview, false);
+    ASSERT_FALSE(request.isEmpty());
+    ASSERT_TRUE(ready.wait(180000));
+    report(first ? "commit" : "rescan_commit");
+    const auto accepted = ready.takeFirst();
+    ASSERT_EQ(accepted.at(0).toString(), request);
+    const auto result = accepted.at(1).toMap();
+    ASSERT_FALSE(result.contains("error"));
+    ASSERT_EQ(result.value(first ? "imported" : "unchanged").toInt(), files);
+    ASSERT_EQ(app_->notes()->rowCount(), files);
+    ASSERT_EQ(resets.count(), first ? 1 : 0);
+    resets.clear();
+  };
+  ASSERT_NO_FATAL_FAILURE(scan(true));
+  const auto* entry = byTitle("Entry-5173");
+  ASSERT_NE(entry, nullptr);
+  const QString id = entry->id;
+  const auto editedPath = path("tree/" + entry->vaultPath);
+  const auto token = review(id).value("token").toString();
+  ASSERT_EQ(review(id, "watch", token).value("state").toString(), "watching");
+  const auto externalEdit = [&](const QByteArray& bytes, const char* name) {
+    QSaveFile file(editedPath);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(file.write(bytes), bytes.size());
+    begin();
+    ASSERT_TRUE(file.commit());
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] {
+          return app_->noteBody(id) == QString::fromUtf8(bytes);
+        },
+        90000));
+    report(name);
+    EXPECT_EQ(readFile(editedPath), QString::fromUtf8(bytes));
+    EXPECT_EQ(resets.count(), 0);
+  };
+  ASSERT_NO_FATAL_FAILURE(externalEdit("# Entry-5173\n\nEdited outside Tabless.\n", "external_edit"));
+  ASSERT_NO_FATAL_FAILURE(scan(false));
+  app_->stopVaultWatch(id);
+  if(mode != "10000-watch") {
+    return;
+  }
+
+  QStringList ids;
+  ASSERT_NO_FATAL_FAILURE(grantImportedFiles(ids));
+  int notices = 0;
+  QObject::connect(app_.get(), &AppController::vaultFileChanged, &beat, [&notices] {
+    ++notices;
+  });
+  begin();
+  app_->notes()->reset(app_->notes()->items());
+  qsizetype checked = 0;
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        while(checked < ids.size() && app_->vaultFileInfo(ids.at(checked)).value("status").toString() == "same") {
+          ++checked;
+        }
+        return checked == ids.size();
+      },
+      180000));
+  report("restore_watches");
+  std::printf("[vault] profile_notifications=%d\n", notices);
+  ASSERT_EQ(resets.count(), 1);
+  resets.clear();
+  ASSERT_NO_FATAL_FAILURE(externalEdit("# Entry-5173\n\nSecond external save.\n", "external_edit_after_restore"));
+}
+
 TEST_F(KnowAuditTest, WatchingReceivesEditsAndRenamedFilesRequireAnExplicitLocation) {
   const QString md = QStringLiteral("tree/guide.md");
   writeFile(md, "one");
@@ -1521,6 +1711,224 @@ TEST_F(KnowAuditTest, WatchingReceivesEditsAndRenamedFilesRequireAnExplicitLocat
   ASSERT_EQ(review(id, QStringLiteral("pull"), movedInfo.value("token").toString()).value("state").toString(), QStringLiteral("pulled"));
   EXPECT_EQ(app_->notes()->items().first().vaultPath, QStringLiteral("guide-new.md"));
   EXPECT_FALSE(app_->vaultFileInfo(id).value("watching").toBool());
+}
+
+TEST_F(KnowAuditTest, AtomicVaultSavesRearmTheBatchAndKeepLocalConflicts) {
+  writeFile("tree/A.md", "A");
+  writeFile("tree/B.md", "B");
+  app_->importNotesFolder(url("tree"));
+  ASSERT_NE(byTitle("A"), nullptr);
+  ASSERT_NE(byTitle("B"), nullptr);
+  const auto a = byTitle("A")->id;
+  const auto b = byTitle("B")->id;
+  for(const auto& id : {a, b}) {
+    const auto token = review(id).value("token").toString();
+    ASSERT_EQ(review(id, "watch", token).value("state").toString(), "watching");
+  }
+  const auto replace = [this](const QString& name, const QByteArray& text) {
+    QSaveFile file(path(name));
+    return file.open(QIODevice::WriteOnly) && file.write(text) == text.size() && file.commit();
+  };
+  ASSERT_TRUE(replace("tree/A.md", "A1"));
+  ASSERT_TRUE(replace("tree/B.md", "B1"));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(a) == "A1" && app_->noteBody(b) == "B1";
+      },
+      10000));
+  app_->setNoteBody(a, "my edit");
+  ASSERT_TRUE(replace("tree/B.md", "B2"));
+  ASSERT_TRUE(replace("tree/A.md", "A2"));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->vaultFileInfo(a).value("status").toString() == "conflict" && app_->noteBody(b) == "B2";
+      },
+      10000));
+  EXPECT_EQ(app_->noteBody(a), "my edit");
+  EXPECT_EQ(readFile(path("tree/A.md")), "A2");
+  app_->stopVaultWatch(a);
+  app_->stopVaultWatch(b);
+}
+
+TEST_F(KnowAuditTest, VaultBatchRevocationKeepsOtherReadsAndLocalEdits) {
+  writeFile("tree/A.md", "A");
+  writeFile("tree/B.md", "B");
+  writeFile("tree/C.md", "C");
+  app_->importNotesFolder(url("tree"));
+  ASSERT_EQ(app_->notes()->rowCount(), 3);
+  QStringList ids;
+  for(const auto& title : {"A", "B", "C"}) {
+    ASSERT_NE(byTitle(title), nullptr);
+    const auto id = byTitle(title)->id;
+    ids.append(id);
+    const auto token = review(id).value("token").toString();
+    ASSERT_EQ(review(id, "watch", token).value("state").toString(), "watching");
+  }
+  ASSERT_NO_FATAL_FAILURE(beginVaultBatch(ids));
+  app_->stopVaultWatch(ids.at(0));
+  app_->setNoteBody(ids.at(1), "my text");
+  // An explicit inspection takes priority, then pending changes resume.
+  const auto inspected = review(ids.at(2));
+  EXPECT_EQ(inspected.value("state").toString(), "disk");
+  app_->releaseVaultReview(inspected.value("token").toString());
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->vaultFileInfo(ids.at(1)).value("status").toString() == "conflict" && app_->noteBody(ids.at(2)) == "C edited";
+      },
+      10000));
+  EXPECT_FALSE(app_->vaultFileInfo(ids.at(0)).value("watching").toBool());
+  EXPECT_EQ(app_->noteBody(ids.at(0)), "A");
+  EXPECT_EQ(app_->noteBody(ids.at(1)), "my text");
+  EXPECT_EQ(readFile(path("tree/A.md")), "A edited");
+  EXPECT_EQ(readFile(path("tree/B.md")), "B edited");
+  app_->stopVaultWatch(ids.at(1));
+  app_->stopVaultWatch(ids.at(2));
+}
+
+TEST_F(KnowAuditTest, VaultBatchNeverAppliesAnOldGrantToTheSameIdInAnotherProfile) {
+  const auto owner = app_->activeProfileId();
+  writeFile("tree/A.md", "A");
+  app_->importNotesFolder(url("tree"));
+  const auto id = app_->activeNoteId();
+  const auto token = review(id).value("token").toString();
+  ASSERT_EQ(review(id, "watch", token).value("state").toString(), "watching");
+  ASSERT_NO_FATAL_FAILURE(beginVaultBatch({id}));
+  QSignalSpy ready(app_.get(), &AppController::vaultFileReady);
+  const auto pending = app_->requestVaultFile(id, "inspect", {});
+  ASSERT_FALSE(pending.isEmpty());
+  const auto other = app_->duplicateProfile(owner, "No local grants");
+  ASSERT_FALSE(other.isEmpty());
+  ASSERT_EQ(app_->activeProfileId(), other);
+  ASSERT_TRUE(!ready.isEmpty() || ready.wait(10000));
+  const auto result = ready.takeFirst();
+  EXPECT_EQ(result.at(0).toString(), pending);
+  EXPECT_EQ(result.at(2).toMap().value("state").toString(), "changed");
+  EXPECT_TRUE(app_->vaultReviewPage(pending, 1).isEmpty());
+  ASSERT_TRUE(QTest::qWaitFor([&] {
+    return app_->vaultFileInfo(id).contains("watching");
+  }));
+  EXPECT_FALSE(app_->vaultFileInfo(id).value("watching").toBool());
+  EXPECT_EQ(app_->noteBody(id), "A");
+  app_->setActiveProfileId(owner);
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(id) == "A edited";
+      },
+      10000));
+  app_->stopVaultWatch(id);
+  app_->setActiveProfileId(other);
+  EXPECT_EQ(app_->noteBody(id), "A");
+  app_->setActiveProfileId(owner);
+  app_->deleteProfile(other);
+}
+
+TEST_F(KnowAuditTest, PendingWatchRegistrationHonorsRevocationAndProfileChanges) {
+  constexpr int count = 80;
+  for(int n = 0; n < count; ++n) {
+    writeFile(QStringLiteral("tree/File%1.md").arg(n), "original");
+  }
+  app_->importNotesFolder(url("tree"));
+  ASSERT_EQ(app_->notes()->rowCount(), count);
+  ASSERT_NE(byTitle("File0"), nullptr);
+  ASSERT_NE(byTitle("File1"), nullptr);
+  const auto revoked = byTitle("File0")->id;
+  const auto kept = byTitle("File1")->id;
+  const auto owner = app_->activeProfileId();
+  const auto other = app_->duplicateProfile(owner, "No watch permission");
+  ASSERT_FALSE(other.isEmpty());
+  app_->setActiveProfileId(owner);
+
+  // Drive one real batch without racing a 1 ms timer on the CI runner.
+  auto* timer = app_->findChild<QTimer*>("vaultWatchRegistration");
+  ASSERT_NE(timer, nullptr);
+  auto* watcher = timer->parent()->findChild<QFileSystemWatcher*>();
+  ASSERT_NE(watcher, nullptr);
+  const auto interval = timer->interval();
+  timer->setInterval(30000);
+  QStringList ids;
+  ASSERT_NO_FATAL_FAILURE(grantImportedFiles(ids));
+  app_->notes()->reset(app_->notes()->items());
+  ASSERT_TRUE(QTest::qWaitFor([&] {
+    return timer->isActive();
+  }));
+  timer->stop();
+  ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  ASSERT_TRUE(timer->isActive());
+  EXPECT_GT(watcher->files().size(), 0);
+  EXPECT_LT(watcher->files().size(), count);
+
+  app_->stopVaultWatch(revoked);
+  app_->setActiveProfileId(other);
+  timer->setInterval(interval);
+  ASSERT_TRUE(QTest::qWaitFor([&] {
+    return app_->vaultFileInfo(kept).contains("watching") && !timer->isActive() && watcher->files().isEmpty();
+  }));
+  EXPECT_FALSE(app_->vaultFileInfo(kept).value("watching").toBool());
+  EXPECT_EQ(app_->noteBody(kept), "original");
+
+  timer->setInterval(30000);
+  app_->setActiveProfileId(owner);
+  ASSERT_TRUE(QTest::qWaitFor([&] {
+    return timer->isActive();
+  }));
+  writeFile("tree/File0.md", "unapproved");
+  writeFile("tree/File1.md", "saved while attaching");
+  timer->setInterval(interval);
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(kept) == "saved while attaching";
+      },
+      10000));
+  EXPECT_FALSE(timer->isActive());
+  EXPECT_EQ(app_->noteBody(revoked), "original");
+  EXPECT_FALSE(app_->vaultFileInfo(revoked).value("watching").toBool());
+  EXPECT_FALSE(watcher->files().contains(QFileInfo(path("tree/File0.md")).canonicalFilePath()));
+  for(const auto& id : std::as_const(ids)) {
+    app_->stopVaultWatch(id);
+  }
+  app_->setActiveProfileId(other);
+  EXPECT_EQ(app_->noteBody(kept), "original");
+  app_->setActiveProfileId(owner);
+  app_->deleteProfile(other);
+}
+
+TEST_F(KnowAuditTest, VaultFallbackRecoversALostWatchAndStopsWithTheLastGrant) {
+  const QString md = QStringLiteral("tree/sub/Guide.md");
+  writeFile(md, "one");
+  app_->importNotesFolder(url("tree"));
+  const auto id = app_->activeNoteId();
+  const auto token = review(id).value("token").toString();
+  ASSERT_EQ(review(id, "watch", token).value("state").toString(), "watching");
+  auto* timer = app_->findChild<QTimer*>("vaultWatchFallback");
+  ASSERT_NE(timer, nullptr);
+  ASSERT_TRUE(timer->isActive());
+  auto* watcher = timer->parent()->findChild<QFileSystemWatcher*>();
+  ASSERT_NE(watcher, nullptr);
+  // Simulate a lost OS watch without a fileChanged signal, e.g. after a
+  // disconnected volume. Exercise the real fallback without waiting a minute.
+  const QString watched = QDir::fromNativeSeparators(app_->vaultFileInfo(id).value("path").toString());
+  ASSERT_TRUE(watcher->removePath(watched));
+  ASSERT_TRUE(QFile::remove(path(md)));
+  ASSERT_TRUE(QDir().rmdir(path("tree/sub")));
+  ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->vaultFileInfo(id).value("status").toString() == "missing";
+      },
+      10000));
+  EXPECT_EQ(app_->noteBody(id), "one");
+  EXPECT_TRUE(app_->vaultFileInfo(id).value("fallback").toBool());
+  writeFile(md, "back online");
+  ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(id) == "back online" && watcher->files().contains(watched);
+      },
+      10000));
+  EXPECT_FALSE(app_->vaultFileInfo(id).value("fallback").toBool());
+  app_->stopVaultWatch(id);
+  EXPECT_FALSE(timer->isActive());
+  EXPECT_FALSE(watcher->files().contains(watched));
 }
 
 TEST_F(KnowAuditTest, ReviewedImportRejectsAChangedChecklistOrAttachmentAndCommitsOnlyOnce) {
@@ -1894,6 +2302,11 @@ TEST_F(KnowAuditTest, R2_062_ExportOneNoteToAFile) {
 int main(int argc, char** argv) {
   QStandardPaths::setTestModeEnabled(true);
   qputenv("QT_QPA_PLATFORM", "offscreen");
+  const QTemporaryDir vaultState;
+  if(!vaultState.isValid()) {
+    return 1;
+  }
+  heap::paths::setDataDir(vaultState.path());
   QApplication app(argc, argv);
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

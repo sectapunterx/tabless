@@ -98,6 +98,42 @@ TestCase {
         tryCompare(list, "contentY", 0, 1000);
     }
 
+    function test_first_notch_moves_before_the_next_animation_tick() {
+        const view = createTemporaryQmlObject('import QtQuick; Flickable { width: 340; height: 300; '
+            + 'contentWidth: 2500; contentHeight: 2300; pixelAligned: true }', host);
+        waitForRendering(view);
+        const duration = ScrollFeel.duration;
+        try {
+            ScrollFeel.duration = 120;
+            mouseWheel(view, 100, 100, 0, -120, Qt.NoButton, Qt.NoModifier, 0);
+            verify(view.contentY > 0 && view.contentY < tc.notch(),
+                   "the first frame should move part of a line immediately");
+            mouseWheel(view, 100, 100, -120, 0, Qt.NoButton, Qt.NoModifier, 0);
+            verify(view.contentX > 0 && view.contentX < tc.notch());
+            // The first step counts towards the destination on each axis.
+            mouseWheel(view, 100, 100, 0, -120, Qt.NoButton, Qt.NoModifier, 0);
+            tryCompare(view, "contentY", Math.round(2 * tc.notch()));
+            tryCompare(view, "contentX", Math.round(tc.notch()));
+        } finally {
+            ScrollFeel.duration = duration;
+        }
+    }
+
+    function test_reduced_motion_finishes_a_notch_immediately() {
+        const list = createTemporaryObject(listComp, host);
+        waitForRendering(list);
+        const duration = ScrollFeel.duration;
+        try {
+            ScrollFeel.duration = 0;
+            mouseWheel(list, 100, 100, 0, -120);
+            compare(list.contentY, tc.notch());
+            mouseWheel(list, 100, 100, 0, 120);
+            compare(list.contentY, 0);
+        } finally {
+            ScrollFeel.duration = duration;
+        }
+    }
+
     function test_notches_in_a_row_add_up() {
         const list = createTemporaryObject(listComp, host);
         waitForRendering(list);

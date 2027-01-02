@@ -165,7 +165,7 @@ void AppController::disableFeature(const QString& featureId) {
   }
   // Off is off: the pause has nothing left to guard, and on again starts clean.
   FeatureGate::instance().forget(featureId);
-  qInfo().noquote() << QStringLiteral("feature %1 switched off by the user").arg(featureId);
+  qInfo("sync.disabled");
   emit toast(tr_("pause.switchedOff").arg(name));
 }
 

@@ -98,6 +98,42 @@ TestCase {
         verify(Qt.colorEqual(r.ink, Theme.text));
     }
 
+    function test_property_remove_surface_is_optional_and_stable() {
+        const chip = make('import TodoCpp; PropertyChip { x: 40; y: 40; key: "status"; value: "in progress" }');
+        let removed = 0;
+        chip.removed.connect(() => ++removed);
+        const plain = chip.implicitWidth;
+        verify(!findChild(chip, "chip-remove-inline"));
+        verify(!findChild(chip, "chip-remove-badge"));
+        chip.removable = true;
+        tryVerify(() => chip.implicitWidth > plain);
+        const inline = findChild(chip, "chip-remove-inline");
+        const label = findChild(chip, "property-chip-value");
+        tryVerify(() => inline && inline.visible && inline.width > 0
+                  && inline.mapToItem(chip, 0, 0).x >= label.mapToItem(chip, label.width, 0).x
+                  && inline.mapToItem(chip, inline.width, 0).x <= chip.width);
+        mouseClick(inline, inline.width / 2, inline.height / 2);
+        compare(removed, 1);
+        chip.removeOnHover = true;
+        compare(chip.implicitWidth, plain);
+        tc.forceActiveFocus();
+        mouseMove(tc, 500, 300);
+        const badge = findChild(chip, "chip-remove-badge");
+        tryCompare(badge, "visible", false);
+        chip.focusChip();
+        tryCompare(badge, "visible", true);
+        keyClick(Qt.Key_Delete);
+        compare(removed, 2);
+        mouseClick(badge, badge.width / 2, badge.height / 2);
+        compare(removed, 3);
+        chip.removable = false;
+        tryVerify(() => !findChild(chip, "chip-remove-badge"));
+        chip.icon = "clock";
+        tryVerify(() => chip.implicitWidth > plain);
+        chip.icon = "";
+        compare(chip.implicitWidth, plain);
+    }
+
     function test_chips_have_a_fixed_height() {
         const a = make('import TodoCpp; PropertyChip { key: "status"; value: "in progress" }');
         const b = make('import TodoCpp; PropertyChip { key: "priority"; value: "P0" }');

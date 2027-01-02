@@ -283,12 +283,10 @@ TestCase {
     // Ctrl+click on an @mention in a ticket's description (owner review
     // 2026-10-23): a person nobody has yet opens the editor on a new contact.
     function test_an_unknown_mention_offers_a_new_contact() {
-        let pe = null;
-        const cd = tc.win.contentData;
-        for (let i = 0; i < cd.length; i++) if (cd[i] && cd[i].objectName === "person-editor") pe = cd[i];
-        verify(pe !== null, "no person editor in Main");
         verify(AppController.personIdForHandle("i.kovaleva") === "", "the test profile knows i.kovaleva");
         tc.win.followMdLink("person", "i.kovaleva");
+        const pe = findChild(tc.win, "person-editor");
+        verify(!!pe, "the mention opens the person editor immediately");
         tryCompare(pe, "opened", true);
         verify(pe.isNew, "not a new person");
         compare(pe.draft.name, "i.kovaleva");

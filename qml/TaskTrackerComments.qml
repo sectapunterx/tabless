@@ -84,7 +84,7 @@ ColumnLayout {
     }
     function resetPage() {
         if (root._imageViewer && root._imageViewer.visible) root._imageViewer.close();
-        if (chooseAuthor && chooseAuthor.visible) chooseAuthor.close();
+        if (root._authorChoice) root._authorChoice.close();
         const task = root.api && root.taskId ? root.api.taskById(root.taskId) : {};
         root._origin = root.origin();
         root._provider = String(task.externalProvider || "");
@@ -101,6 +101,7 @@ ColumnLayout {
         root.refresh();
     }
     onTaskIdChanged: root.resetPage()
+    onVisibleChanged: if (!visible && root._authorChoice) root._authorChoice.close()
     onActiveChanged: {
         if (root.active && root._origin !== root.origin()) root.resetPage();
         else root.refresh();
@@ -201,7 +202,7 @@ ColumnLayout {
         PersonEditor {}
     }
     function openAuthor(login, email, name) {
-        if (!root.api || !root.taskId || chooseAuthor.visible || root._origin !== root.origin()) return;
+        if (!root.api || !root.taskId || root._authorChoice || root._origin !== root.origin()) return;
         const author = {login: String(login || ""), email: String(email || ""), author: String(name || "")};
         const id = root.api.personIdForAuthor(author.login, author.email, author.author, root.taskId);
         if (id) {
@@ -213,7 +214,7 @@ ColumnLayout {
         const options = root.authorOptions(author);
         author.scope = String(options.scope || "");
         if (options.choices && options.choices.length) {
-            chooseAuthor.present(options.choices, author);
+            root.chooseContact(options.choices, author);
             return;
         }
         root.addAuthor(author);
@@ -233,7 +234,7 @@ ColumnLayout {
     }
     function openMention(handle) {
         const h = String(handle || "").trim();
-        if (!h || chooseAuthor.visible) return;
+        if (!h || root._authorChoice) return;
         const matches = [];
         const known = new Set();
         for (const c of root._comments) {
@@ -244,100 +245,109 @@ ColumnLayout {
             matches.push(c);
         }
         if (matches.length > 1) {
-            chooseAuthor.present(matches, null);
+            root.chooseContact(matches, null);
         } else {
             const match = matches[0] || {};
             root.openAuthor(match.login || h, match.email || "", match.author || h);
         }
     }
-    SmallDialog {
-        id: chooseAuthor
-        objectName: "comment-author-choose"
-        property var people: []
-        property var incoming: null
-        property var afterClose: null
-        readonly property bool single: !!incoming && people.length === 1
-        preferredWidth: Theme.px(incoming ? 500 : 428)
-        title: I18n.t(incoming ? "taskdoc.comments.localContact" : "taskdoc.comments.chooseAuthor")
-        fact: incoming ? Array.from(new Set([incoming.author, incoming.email || incoming.login].filter(Boolean))).join(" · ") : ""
-        factColor: Theme.textMuted
-        function label(p) {
-            if (!incoming) return [p.email, p.author || p.login].filter(Boolean).join(" · ");
-            return [p.author, p.role, p.email || (p.login !== p.id ? p.login : ""), "@" + p.id].filter(Boolean).join(" · ");
-        }
-        function present(choices, source) {
-            incoming = source;
-            people = choices;
-            open();
-        }
-        function finish(create) {
-            const owner = root._origin;
-            const source = incoming;
-            const match = people[person.currentIndex];
-            if (!create && !match) return;
-            afterClose = () => {
-                if (!root.api || owner !== root.origin()) return;
-                if (!source) {
-                    root.openAuthor(match.login, match.email, match.author);
-                    return;
-                }
-                const current = root.authorOptions(source);
-                if (current.scope !== source.scope || (!create && !(current.choices || []).some(p =>
-                        p.id === match.id && p.author === match.author && p.email === match.email
-                        && p.login === match.login && p.role === match.role))) {
-                    AppController.showToast(I18n.t("taskdoc.comments.contactChanged"));
-                    return;
-                }
-                if (create) root.addAuthor(source);
-                else root.api.openPersonCard(match.id);
-            };
-            close();
-        }
-        onOpened: {
-            person.currentIndex = single ? 0 : -1;
-            (single ? contactCancel : person).forceActiveFocus(Qt.TabFocusReason);
-        }
-        onClosed: {
-            const next = afterClose;
-            afterClose = null;
-            people = [];
-            incoming = null;
-            if (next) next();
-        }
-        AppComboBox {
-            id: person
-            objectName: "comment-author-list"
-            Layout.fillWidth: true
-            visible: !chooseAuthor.single
-            model: chooseAuthor.people.map(p => chooseAuthor.label(p))
-            displayText: currentIndex < 0 ? I18n.t("ticketForm.chooseUser") : currentText
-            Accessible.name: chooseAuthor.title
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: person.currentIndex >= 0 && (chooseAuthor.single || implicitWidth > person.width - Theme.px(42))
-            text: person.currentText
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            color: Theme.text
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-        }
-        buttons: [
-            PillButton { id: contactCancel; text: I18n.t("common.cancel"); onClicked: chooseAuthor.close() },
-            PillButton {
-                objectName: "comment-author-new"
-                visible: !!chooseAuthor.incoming
-                text: I18n.t("taskdoc.comments.newContact")
-                onClicked: chooseAuthor.finish(true)
-            },
-            PillButton {
-                objectName: "comment-author-open"
-                text: I18n.t("taskdoc.comments.contact")
-                enabled: person.currentIndex >= 0
-                onClicked: chooseAuthor.finish(false)
+    // Most authors resolve directly. Create the picker only for ambiguous
+    // names and keep the original ticket address through the closing signal.
+    property SmallDialog _authorChoice: null
+    function chooseContact(choices, source) {
+        if (root._authorChoice || !root.taskId || root._origin !== root.origin()) return;
+        root._authorChoice = authorComponent.createObject(root, {
+            people: choices, incoming: source, sourceOrigin: root._origin
+        }) as SmallDialog;
+        if (root._authorChoice) root._authorChoice.open();
+    }
+    Component {
+        id: authorComponent
+        SmallDialog {
+            id: chooseAuthor
+            objectName: "comment-author-choose"
+            required property var people
+            required property var incoming
+            required property string sourceOrigin
+            property var afterClose: null
+            readonly property bool single: !!incoming && people.length === 1
+            preferredWidth: Theme.px(incoming ? 500 : 428)
+            title: I18n.t(incoming ? "taskdoc.comments.localContact" : "taskdoc.comments.chooseAuthor")
+            fact: incoming ? Array.from(new Set([incoming.author, incoming.email || incoming.login].filter(Boolean))).join(" · ") : ""
+            factColor: Theme.textMuted
+            function label(p) {
+                if (!incoming) return [p.email, p.author || p.login].filter(Boolean).join(" · ");
+                return [p.author, p.role, p.email || (p.login !== p.id ? p.login : ""), "@" + p.id].filter(Boolean).join(" · ");
             }
-        ]
+            function finish(create) {
+                const owner = sourceOrigin;
+                const source = incoming;
+                const match = people[person.currentIndex];
+                if (!create && !match) return;
+                afterClose = () => {
+                    if (!root.api || owner !== root.origin()) return;
+                    if (!source) {
+                        root.openAuthor(match.login, match.email, match.author);
+                        return;
+                    }
+                    const current = root.authorOptions(source);
+                    if (current.scope !== source.scope || (!create && !(current.choices || []).some(p =>
+                            p.id === match.id && p.author === match.author && p.email === match.email
+                            && p.login === match.login && p.role === match.role))) {
+                        AppController.showToast(I18n.t("taskdoc.comments.contactChanged"));
+                        return;
+                    }
+                    if (create) root.addAuthor(source);
+                    else root.api.openPersonCard(match.id);
+                };
+                close();
+            }
+            onOpened: {
+                person.currentIndex = single ? 0 : -1;
+                (single ? contactCancel : person).forceActiveFocus(Qt.TabFocusReason);
+            }
+            onClosed: {
+                const next = afterClose;
+                afterClose = null;
+                root._authorChoice = null;
+                if (next) next();
+                chooseAuthor.destroy();
+            }
+            AppComboBox {
+                id: person
+                objectName: "comment-author-list"
+                Layout.fillWidth: true
+                visible: !chooseAuthor.single
+                model: chooseAuthor.people.map(p => chooseAuthor.label(p))
+                displayText: currentIndex < 0 ? I18n.t("ticketForm.chooseUser") : currentText
+                Accessible.name: chooseAuthor.title
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: person.currentIndex >= 0 && (chooseAuthor.single || implicitWidth > person.width - Theme.px(42))
+                text: person.currentText
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
+            buttons: [
+                PillButton { id: contactCancel; text: I18n.t("common.cancel"); onClicked: chooseAuthor.close() },
+                PillButton {
+                    objectName: "comment-author-new"
+                    visible: !!chooseAuthor.incoming
+                    text: I18n.t("taskdoc.comments.newContact")
+                    onClicked: chooseAuthor.finish(true)
+                },
+                PillButton {
+                    objectName: "comment-author-open"
+                    text: I18n.t("taskdoc.comments.contact")
+                    enabled: person.currentIndex >= 0
+                    onClicked: chooseAuthor.finish(false)
+                }
+            ]
+        }
     }
     function followBodyLink(link) {
         const l = String(link || "");

@@ -99,6 +99,33 @@ TEST(LogSyntaxTest, JsonRecordsDistinguishTheLevelFromAQuotedMessage) {
   EXPECT_EQ(errors, 1);
 }
 
+TEST(LogSyntaxTest, PathsBesideLineNumbersAndQuotedLevelsKeepTheirPrecedence) {
+  const QString line = QStringLiteral(R"( W/App src/a.cc:2x/y.js:10 "WARN error.log" ERROR later failed)");
+  QStringList parts;
+  QList<LogKind> kinds;
+  for(const LogSpan& span : logSpans(line)) {
+    parts.append(line.mid(span.start, span.length));
+    kinds.append(span.kind);
+  }
+  EXPECT_EQ(parts, (QStringList{" W/", "src/a.cc:2", "x/y.js:10", "\"WARN error.log\"", "ERROR"}));
+  EXPECT_EQ(kinds, (QList<LogKind>{LogKind::Warn, LogKind::Path, LogKind::Path, LogKind::Quoted, LogKind::Error}));
+}
+
+TEST(LogSyntaxTest, FractionalSecondsAndVersionsDoNotHideLaterSourceNames) {
+  const QString line = QStringLiteral("12:31:59.142 [ 1.24] INFO 1.2.3 error-log.cpp:42 +4s");
+  QStringList parts;
+  QList<LogKind> kinds;
+  int end = 0;
+  for(const LogSpan& span : logSpans(line)) {
+    ASSERT_GE(span.start, end);
+    parts << line.mid(span.start, span.length);
+    kinds << span.kind;
+    end = span.start + span.length;
+  }
+  EXPECT_EQ(parts, (QStringList{"12:31:59.142", "[ 1.24]", "INFO", "error-log.cpp:42", "+4s"}));
+  EXPECT_EQ(kinds, (QList<LogKind>{LogKind::Time, LogKind::Time, LogKind::Quiet, LogKind::Path, LogKind::Time}));
+}
+
 TEST(LogSyntaxTest, ReadsLevelsTimesAndPaths) {
   const auto quiet = logSpans(QStringLiteral("INFO no error, request failed elsewhere"));
   ASSERT_EQ(quiet.size(), 1);

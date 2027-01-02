@@ -1,11 +1,13 @@
 #include "update/MacUpgrade.h"
 #include "update/UpdateInstall.h"
+#include "updater/InstallNotice.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -40,6 +42,8 @@
 #endif
 
 namespace heap::update {
+
+namespace notice = heap::updater::notice;
 
 namespace mac {
 
@@ -91,19 +95,19 @@ QStringList launchArguments(const QString& bundle, const QString& dataDir, bool 
 QString replace(const QString& installed, const QString& staged, const QString& original, const Operations& ops) {
   const QString incoming = ops.identity(staged);
   if(original.isEmpty() || incoming.isEmpty() || original == incoming || original != ops.identity(installed)) {
-    return QStringLiteral("The application changed before installation. Check %1.").arg(installed);
+    return QString::fromLatin1(notice::changedBefore);
   }
   if(!ops.exchange(installed, staged)) {
     if(ops.identity(installed) != original || ops.identity(staged) != incoming) {
-      return QStringLiteral("The application changed during installation. Check %1 and %2.").arg(installed, staged);
+      return QString::fromLatin1(notice::changedDuring);
     }
     QDir(staged).removeRecursively();
-    return QStringLiteral("Could not replace %1. The original is unchanged.").arg(installed);
+    return QString::fromLatin1(notice::replaceFailed);
   }
   const auto stillOurs = [&] {
     return ops.identity(installed) == incoming && ops.identity(staged) == original;
   };
-  auto uncertain = QStringLiteral("Could not confirm the launch. Check both %1 and %2.").arg(installed, staged);
+  const auto uncertain = QString::fromLatin1(notice::launchUnconfirmed);
   if(!stillOurs()) {
     return uncertain;
   }
@@ -118,10 +122,10 @@ QString replace(const QString& installed, const QString& staged, const QString& 
     return {};
   }
   if(!ops.exchange(installed, staged) || ops.identity(installed) != original || ops.identity(staged) != incoming) {
-    return QStringLiteral("Launch failed. Automatic recovery failed. Check %1 and %2.").arg(installed, staged);
+    return QString::fromLatin1(notice::recoveryFailed);
   }
   QDir(staged).removeRecursively();
-  return QStringLiteral("Launch failed or was cancelled. Restored the previous version at %1.").arg(installed);
+  return QString::fromLatin1(notice::launchRestored);
 }
 
 #ifdef Q_OS_MACOS
@@ -138,12 +142,27 @@ namespace {
 constexpr auto kOutcomeFile = "outcome.txt";
 
 QString outcomePath() {
-  return QDir(updateWorkDir()).filePath(QLatin1String(kOutcomeFile));
+  const auto work = updateWorkDir();
+  return work.isEmpty() ? QString() : QDir(work).filePath(QLatin1String(kOutcomeFile));
 }
 
-bool writeOutcome(const QByteArray& text) {
-  QFile f(outcomePath());
-  return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(text) == text.size();
+bool writeOutcome(const QString& error) {
+  const auto path = outcomePath();
+  if(path.isEmpty() || QFileInfo(path).isSymLink()) {
+    return false;
+  }
+  const auto bytes = QByteArray::fromStdString(notice::encode(error.toStdString()));
+  QSaveFile f(path);
+  f.setDirectWriteFallback(false);
+  return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() && f.commit();
+}
+
+// Detached helpers can otherwise print tool diagnostics and their full
+// arguments to the terminal that launched Tabless.
+bool startQuietly(QProcess& process, qint64* pid = nullptr) {
+  process.setStandardErrorFile(QProcess::nullDevice());
+  process.setStandardOutputFile(QProcess::nullDevice());
+  return process.startDetached(pid);
 }
 
 // Whether Tabless could write into `dir`. On Windows the
@@ -161,7 +180,7 @@ bool canWriteInto(const QString& dir) {
 // The file about to be installed is still the one that was checked.
 bool stillVerified(const QString& file, const QString& sha256, QString& error) {
   if(sha256.isEmpty() || sha256OfFile(file).compare(sha256, Qt::CaseInsensitive) != 0) {
-    error = QStringLiteral("the downloaded update changed after it was checked");
+    error = QString::fromLatin1(notice::packageChanged);
     return false;
   }
   return true;
@@ -172,15 +191,14 @@ bool stillVerified(const QString& file, const QString& sha256, QString& error) {
 bool runTool(const QString& program, const QStringList& args, QString& error) {
   constexpr int kToolTimeoutMs = 2 * 60 * 1000;
   QProcess p;
-  p.setProcessChannelMode(QProcess::MergedChannels);
+  p.setStandardErrorFile(QProcess::nullDevice());
+  p.setStandardOutputFile(QProcess::nullDevice());
   p.start(program, args);
-  if(!p.waitForStarted() || !p.waitForFinished(kToolTimeoutMs)) {
-    error = QStringLiteral("%1: %2").arg(program, p.errorString());
-    p.kill();
-    return false;
-  }
-  if(p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
-    error = QStringLiteral("%1 failed: %2").arg(program, QString::fromUtf8(p.readAll()).trimmed());
+  if(!p.waitForStarted() || !p.waitForFinished(kToolTimeoutMs) || p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
+    if(p.state() != QProcess::NotRunning) {
+      p.kill();
+    }
+    error = QString::fromLatin1(program == QLatin1String("/usr/bin/ditto") ? notice::copyFailed : notice::imageFailed);
     return false;
   }
   return true;
@@ -192,7 +210,10 @@ bool runTool(const QString& program, const QStringList& args, QString& error) {
 bool startAfterQuit(const QString& then, const QString& a, const QString& b) {
   const QString script =
       QStringLiteral("while kill -0 %1 2>/dev/null; do sleep 0.2; done; %2").arg(QCoreApplication::applicationPid()).arg(then);
-  return QProcess::startDetached(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), script, QStringLiteral("sh"), a, b});
+  QProcess launcher;
+  launcher.setProgram(QStringLiteral("/bin/sh"));
+  launcher.setArguments({QStringLiteral("-c"), script, QStringLiteral("sh"), a, b});
+  return startQuietly(launcher);
 }
 
 bool installWindows(PackageKind kind, const QString& package, const QString& sha256, QString& error) {
@@ -206,7 +227,7 @@ bool installWindows(PackageKind kind, const QString& package, const QString& sha
   const QString copy = QDir(updateWorkDir()).filePath(QStringLiteral("tabless-updater.exe"));
   QFile::remove(copy);
   if(!QFile::copy(helper, copy)) {
-    error = QStringLiteral("could not copy tabless-updater.exe to %1").arg(updateWorkDir());
+    error = QString::fromLatin1(notice::stagingFailed);
     return false;
   }
   QFile::remove(outcomePath());
@@ -276,7 +297,11 @@ bool alive(qint64 pid) {
 bool openBundle(const QString& bundle, const QString& work, qint64* pid = nullptr) {
   const auto args = mac::launchArguments(
       bundle, qEnvironmentVariable("HEAP_DATA_DIR"), qEnvironmentVariable("TABLESS_NO_UPDATE_CHECK") == QLatin1String("1"), pid != nullptr);
-  return QProcess::startDetached(QStringLiteral("/usr/bin/open"), args, work, pid);
+  QProcess launcher;
+  launcher.setProgram(QStringLiteral("/usr/bin/open"));
+  launcher.setArguments(args);
+  launcher.setWorkingDirectory(work);
+  return startQuietly(launcher, pid);
 }
 
 mac::Launch waitForLaunch(const QString& work, const QString& bundle, const QString& identity) {
@@ -303,11 +328,11 @@ mac::Launch waitForLaunch(const QString& work, const QString& bundle, const QStr
 QString prepareBundle(const QString& package, const QString& sha256, const QString& stage, const QString& work) {
   QString error;
   if(QFileInfo(package).isSymLink() || !QFileInfo(package).isFile() || !stillVerified(package, sha256, error)) {
-    return error.isEmpty() ? QStringLiteral("The downloaded package is missing.") : error;
+    return error.isEmpty() ? QString::fromLatin1(notice::packageMissing) : error;
   }
   QTemporaryDir volume(QDir(work).filePath(QStringLiteral("mount-XXXXXX")));
   if(!volume.isValid()) {
-    return volume.errorString();
+    return QString::fromLatin1(notice::stagingFailed);
   }
   // The mount might still be in use. Never recursively remove a mount point.
   volume.setAutoRemove(false);
@@ -319,7 +344,7 @@ QString prepareBundle(const QString& package, const QString& sha256, const QStri
   }
   const auto source = QDir(mount).filePath(QStringLiteral("Tabless.app"));
   if(bundleIdentity(source).isEmpty()) {
-    error = QStringLiteral("The disk image has no runnable Tabless.app.");
+    error = QString::fromLatin1(notice::imageInvalid);
   } else {
     runTool(QStringLiteral("/usr/bin/ditto"), {source, stage}, error);
   }
@@ -328,7 +353,7 @@ QString prepareBundle(const QString& package, const QString& sha256, const QStri
     QDir().rmdir(mount);
   }
   if(error.isEmpty() && bundleIdentity(stage).isEmpty()) {
-    error = QStringLiteral("The new copy is incomplete.");
+    error = QString::fromLatin1(notice::copyFailed);
   }
   return error;
 }
@@ -352,11 +377,11 @@ bool installMac(const QString& package, const QString& sha256, QString& error) {
                          .toJson(QJsonDocument::Compact);
   QFile plan(path);
   if(!plan.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-    error = plan.errorString();
+    error = QString::fromLatin1(notice::stagingFailed);
     return false;
   }
   if(plan.write(bytes) != bytes.size() || !plan.flush()) {
-    error = plan.errorString();
+    error = QString::fromLatin1(notice::stagingFailed);
     plan.remove();
     return false;
   }
@@ -370,9 +395,9 @@ bool installMac(const QString& package, const QString& sha256, QString& error) {
   installer.setProcessEnvironment(env);
   installer.setWorkingDirectory(work);
   installer.setProgram(QCoreApplication::applicationFilePath());
-  if(!installer.startDetached()) {
+  if(!startQuietly(installer)) {
     plan.remove();
-    error = installer.errorString();
+    error = QString::fromLatin1(notice::installerStart);
     return false;
   }
   return true;
@@ -419,13 +444,13 @@ InstallPlan stageAppImage(const QString& target, const QString& package, const Q
   }
   const auto area = std::make_shared<QTemporaryDir>(QFileInfo(target).absoluteDir().filePath(QStringLiteral(".tabless-upgrade-XXXXXX")));
   if(!area->isValid()) {
-    return {{}, area->errorString()};
+    return {{}, QString::fromLatin1(notice::stagingFailed)};
   }
   const auto part = area->filePath(QStringLiteral("Tabless.AppImage"));
   const auto permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner | QFileDevice::ReadGroup |
                            QFileDevice::ExeGroup | QFileDevice::ReadOther | QFileDevice::ExeOther;
   if(!QFile::copy(package, part) || !QFile::setPermissions(part, permissions)) {
-    return {{}, QStringLiteral("Could not write next to %1.").arg(target)};
+    return {{}, QString::fromLatin1(notice::copyFailed)};
   }
   QString why;
   const auto staged = imageVersion(part);
@@ -437,7 +462,7 @@ InstallPlan stageAppImage(const QString& target, const QString& package, const Q
   return {[area, staged, current, target](QString& error) {
     const auto source = area->filePath(QStringLiteral("Tabless.AppImage"));
     if(current != imageVersion(target) || staged != imageVersion(source)) {
-      error = QStringLiteral("An application file changed. Check %1.").arg(target);
+      error = QString::fromLatin1(notice::changedBefore);
       return false;
     }
     if(updateWorkDir().isEmpty()) {
@@ -447,14 +472,14 @@ InstallPlan stageAppImage(const QString& target, const QString& package, const Q
     // rename(2) replaces the file in one step. The running AppImage keeps
     // its mounted copy of the old one.
     if(std::rename(QFile::encodeName(source).constData(), QFile::encodeName(target).constData()) != 0) {
-      error = QStringLiteral("Could not replace %1.").arg(target);
+      error = QString::fromLatin1(notice::replaceFailed);
       return false;
     }
     if(!startAfterQuit(QStringLiteral("exec \"$1\""), target, QString())) {
-      error = QStringLiteral("The update was installed. Restart %1 manually.").arg(target);
+      error = QStringLiteral("The update was installed. Restart the AppImage manually.");
       return false;
     }
-    writeOutcome("ok\n");
+    writeOutcome({});
     return true;
   }};
 }
@@ -509,15 +534,14 @@ int runMacUpgradeIfRequested(int& argc, char** argv) {
     QThread::msleep(200);
   }
   if(alive(parent)) {
-    writeOutcome("error\nThe application did not quit. No update was installed.\n");
+    writeOutcome(QString::fromLatin1(notice::quitFailed));
     return 1;
   }
   const auto package = QDir(work).filePath(name);
   const auto parentDir = QFileInfo(installed).absoluteDir();
   QTemporaryDir area(parentDir.filePath(QStringLiteral(".tabless-upgrade-XXXXXX")));
   const auto staged = area.isValid() ? area.filePath(QStringLiteral("Tabless.app")) : QString();
-  QString error = staged.isEmpty() ? QStringLiteral("Cannot prepare the update: %1").arg(area.errorString())
-                                   : prepareBundle(package, sha256, staged, work);
+  QString error = staged.isEmpty() ? QString::fromLatin1(notice::stagingFailed) : prepareBundle(package, sha256, staged, work);
   bool launched = false;
   if(error.isEmpty()) {
     // From here the staging area may contain the only working copy.
@@ -530,7 +554,7 @@ int runMacUpgradeIfRequested(int& argc, char** argv) {
     QDir().rmdir(area.path());  // empty only
   }
   if(!error.isEmpty()) {
-    writeOutcome("error\n" + error.toUtf8() + "\n");
+    writeOutcome(error);
     // If macOS declined the launch or the user closed it, do not prompt
     // again. The working version reports what happened on its next start.
     if(!launched && bundleIdentity(installed) == original) {
@@ -624,7 +648,8 @@ InstallOutcome parseInstallOutcome(const QByteArray& text) {
   out.ok = t == "ok";
   if(!out.ok) {
     const qsizetype nl = t.indexOf('\n');
-    out.error = nl >= 0 ? QString::fromUtf8(t.mid(nl + 1)).trimmed() : QString::fromUtf8(t);
+    const auto reason = nl >= 0 ? t.mid(nl + 1).trimmed() : t;
+    out.error = QString::fromLatin1(notice::safeReason(reason.toStdString()));
   }
   return out;
 }

@@ -27,6 +27,57 @@ TestCase {
         return qc;
     }
 
+    function test_first_key_and_nested_choices_without_preparing_the_menus() {
+        const owner = AppController.activeProfileId;
+        const previous = AppController.captureDraftFor(owner);
+        const qc = createTemporaryQmlObject('import TodoCpp; QuickCapturePopup { standalone: true }', host);
+        const input = findChild(qc, "qc-input");
+        verify(!!input);
+        try {
+            AppController.saveCaptureDraft(owner, {});
+            qc.open();
+            tryCompare(qc, "opened", true);
+            verify(input.activeFocus);
+            keyClick(Qt.Key_X);
+            compare(input.text, "x");
+            for (const name of ["qc-column-menu", "qc-profile-menu", "qc-pri-menu", "qc-preview-lines", "qc-when", "qc-repeat"])
+                compare(findChild(qc, name), null, name + " was created for plain text");
+
+            type(qc, "Check header p1 tomorrow 10:00");
+            const priority = findChild(qc, "qc-priority");
+            tryVerify(() => priority && priority.visible && priority.width > 0);
+            compare(findChild(qc, "qc-pri-menu"), null);
+            waitForRendering(priority);
+            mouseClick(priority);
+            const menu = findChild(qc, "qc-pri-menu");
+            tryCompare(menu, "opened", true);
+            mouseClick(menu.itemAt(2));
+            tryCompare(qc, "_overridePriority", "P2");
+            compare(priority.value, "P2");
+
+            const column = findChild(qc, "qc-column");
+            mouseClick(column);
+            const choices = findChild(qc, "qc-column-menu");
+            tryCompare(choices, "opened", true);
+            verify(choices.count > 0);
+            keyClick(Qt.Key_Escape);
+            tryCompare(choices, "visible", false);
+            verify(qc.opened);
+            compare(input.text, "Check header p1 tomorrow 10:00");
+            qc.close();
+            tryCompare(qc, "visible", false);
+            tryVerify(() => !findChild(qc, "qc-column-menu") && !findChild(qc, "qc-pri-menu"));
+            qc.open();
+            tryCompare(qc, "opened", true);
+            verify(input.activeFocus);
+            compare(qc._overridePriority, "P2");
+        } finally {
+            qc.close();
+            tryCompare(qc, "visible", false);
+            AppController.saveCaptureDraft(owner, previous);
+        }
+    }
+
     function test_activating_an_import_keeps_the_open_capture_and_last_note_edit_in_the_source_team() {
         const owner = AppController.activeProfileId;
         const previous = AppController.captureDraftFor(owner);

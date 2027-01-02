@@ -10,6 +10,8 @@
 // things categorically slower. If this starts failing, the answer is to parse
 // incrementally rather than to raise the budget.
 
+#include "BenchSamples.h"
+
 #include "markdown/MdParser.h"
 #include "markdown/MdSourceMap.h"
 
@@ -17,6 +19,8 @@
 #include <QString>
 
 #include <gtest/gtest.h>
+
+#include <vector>
 
 using namespace heap::md;
 
@@ -54,60 +58,52 @@ QString buildDocument(int approximateBytes) {
   return out;
 }
 
-struct Timing {
-  qint64 bestUs = 0;
-  qint64 meanUs = 0;
-};
-
-Timing timeParses(const QString& markdown, int runs) {
-  qint64 best = std::numeric_limits<qint64>::max();
-  qint64 total = 0;
+double timeParses(const std::string& label, const QString& markdown, int runs) {
+  std::vector<double> samples;
   for(int i = 0; i < runs; ++i) {
     QElapsedTimer timer;
     timer.start();
     const MdSourceMap src(markdown);
     const MdAst ast = parse(src);
-    const qint64 elapsed = timer.nsecsElapsed() / 1000;
+    samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
     // Keep the result alive so nothing is optimised away.
     EXPECT_TRUE(ast.isValid());
-    best = std::min(best, elapsed);
-    total += elapsed;
   }
-  return Timing{best, total / runs};
+  return heap::bench::reportMedianMs(label, samples);
 }
 
 // Generous enough to survive a loaded CI runner; tight enough that a
 // quadratic regression trips it. A 1 MB parse takes single-digit milliseconds
 // locally in a release build.
-constexpr qint64 kLargeBudgetMs = 1500;
-constexpr qint64 kTypicalBudgetMs = 150;
+constexpr double kLargeBudgetMs = 1500.0;
+constexpr double kTypicalBudgetMs = 150.0;
 
 }  // namespace
 
 TEST(MdBenchTest, ParsesATypicalNoteFastEnoughToRunWhileTyping) {
   const QString markdown = buildDocument(100 * 1024);
-  const Timing timing = timeParses(markdown, 5);
-  std::printf("[ BENCH    ] 100 KB: best %.2f ms, mean %.2f ms\n", timing.bestUs / 1000.0, timing.meanUs / 1000.0);
-  EXPECT_LT(timing.bestUs / 1000, kTypicalBudgetMs) << "A 100 KB note is re-parsed on every typing pause. If this is slow, "
-                                                       "make the parse incremental — do not raise the budget.";
+  const double timing = timeParses("parse.100kb", markdown, 5);
+  std::printf("[ BENCH    ] 100 KB: median %.3f ms\n", timing);
+  EXPECT_LT(timing, kTypicalBudgetMs) << "A 100 KB note is re-parsed on every typing pause. If this is slow, "
+                                         "make the parse incremental — do not raise the budget.";
 }
 
 TEST(MdBenchTest, ParsesALargeBlobWithoutFallingOver) {
   const QString markdown = buildDocument(1024 * 1024);
-  const Timing timing = timeParses(markdown, 3);
-  std::printf("[ BENCH    ] 1 MB: best %.2f ms, mean %.2f ms\n", timing.bestUs / 1000.0, timing.meanUs / 1000.0);
-  EXPECT_LT(timing.bestUs / 1000, kLargeBudgetMs) << "Parse time should be linear in document size. A large jump here "
-                                                     "means an accidental quadratic in the anchor or partition pass.";
+  const double timing = timeParses("parse.1mb", markdown, 3);
+  std::printf("[ BENCH    ] 1 MB: median %.3f ms\n", timing);
+  EXPECT_LT(timing, kLargeBudgetMs) << "Parse time should be linear in document size. A large jump here "
+                                       "means an accidental quadratic in the anchor or partition pass.";
 }
 
 TEST(MdBenchTest, ScalesLinearlyWithDocumentSize) {
   // The partition walks blocks and lines once each; the anchor pass touches
   // every open block per offset. A regression to quadratic would not show up
   // as a failed budget on a fast machine, but it does show up as a bad ratio.
-  const Timing small = timeParses(buildDocument(128 * 1024), 3);
-  const Timing large = timeParses(buildDocument(1024 * 1024), 3);
+  const double small = timeParses("scale.128kb", buildDocument(128 * 1024), 3);
+  const double large = timeParses("scale.1mb", buildDocument(1024 * 1024), 3);
 
-  const double ratio = static_cast<double>(large.bestUs) / static_cast<double>(std::max<qint64>(small.bestUs, 1));
+  const double ratio = large / std::max(small, 0.001);
   std::printf("[ BENCH    ] 8x the input took %.2fx the time\n", ratio);
   EXPECT_LT(ratio, 24.0) << "Eight times the input should cost roughly eight times the "
                             "time, not the square of it.";

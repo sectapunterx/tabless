@@ -175,7 +175,9 @@ ParsedArgs parseArgs(const QStringList& args) {
   QStringList withProgram = args;
   withProgram.prepend(QLatin1String(heap::brand::kName));
   if(!parser.parse(withProgram)) {
-    return fail(parser.errorText());
+    // Qt's parser text can contain entire arguments. Only print known command and option names.
+    return fail(parser.unknownOptionNames().isEmpty() ? QStringLiteral("invalid option or missing option value")
+                                                      : QStringLiteral("unknown option"));
   }
 
   ParsedArgs out;
@@ -204,11 +206,11 @@ ParsedArgs parseArgs(const QStringList& args) {
     return out;
   }
 
-  const QString name = positional.takeFirst();
-  const std::optional<Verb> verb = verbFromName(name);
+  const std::optional<Verb> verb = verbFromName(positional.takeFirst());
   if(!verb) {
-    return fail(QStringLiteral("unknown command '%1'").arg(name));
+    return fail(QStringLiteral("unknown command"));
   }
+  const QString name = verbName(*verb);
   r.verb = parser.isSet(help) ? Verb::Help : *verb;
   // `tabless version` answers like --version.
   if(r.verb == Verb::Help || r.verb == Verb::Version) {
@@ -293,7 +295,7 @@ ParsedArgs parseArgs(const QStringList& args) {
         return notFor(QStringLiteral("status"));
       }
       if(!positional.isEmpty()) {
-        return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+        return fail(QStringLiteral("unexpected argument for %1").arg(name));
       }
       if(r.verb == Verb::Status && r.format.isEmpty()) {
         r.format = QStringLiteral("bar");
@@ -309,7 +311,7 @@ ParsedArgs parseArgs(const QStringList& args) {
         return notFor(QStringLiteral("status"));
       }
       if(!positional.isEmpty()) {
-        return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+        return fail(QStringLiteral("unexpected argument for %1").arg(name));
       }
       break;
     case Verb::Done:
@@ -322,7 +324,7 @@ ParsedArgs parseArgs(const QStringList& args) {
       }
       if(positional.size() != 1 || positional.constFirst().trimmed().isEmpty()) {
         return fail(positional.size() <= 1 ? QStringLiteral("%1 needs a task id, e.g. tabless %1 APP-12").arg(name)
-                                           : QStringLiteral("unexpected argument '%1'").arg(positional.at(1)));
+                                           : QStringLiteral("unexpected argument. Use tabless %1 <ID>").arg(name));
       }
       r.taskId = positional.constFirst().trimmed();
       break;
@@ -347,13 +349,13 @@ ParsedArgs parseArgs(const QStringList& args) {
       r.value = positional.join(QChar(' ')).trimmed();
       if(r.verb == Verb::Someday) {
         if(!r.value.isEmpty() && r.value.compare(QLatin1String("off"), Qt::CaseInsensitive) != 0) {
-          return fail(QStringLiteral("unexpected argument '%1'").arg(r.value));
+          return fail(QStringLiteral("unexpected argument. Use tabless someday <ID> [off]"));
         }
         r.value = r.value.toLower();
       } else if(r.value.isEmpty()) {
         return fail(QStringLiteral("%1 needs a value after the id, e.g. tabless %2").arg(name, QLatin1String(example)));
       } else if(r.verb == Verb::Est && parseEstimate(r.value) < 0) {
-        return fail(QStringLiteral("'%1' is not an estimate; e.g. 2h, 90m, 1h30m or none").arg(r.value));
+        return fail(QStringLiteral("value is not an estimate. Use 2h, 90m, 1h30m or none"));
       }
       break;
     }
@@ -369,7 +371,7 @@ ParsedArgs parseArgs(const QStringList& args) {
         return notFor(QStringLiteral("profile"));
       }
       if(!positional.isEmpty()) {
-        return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+        return fail(QStringLiteral("unexpected argument for %1").arg(name));
       }
       break;
     case Verb::Timer: {
@@ -385,7 +387,7 @@ ParsedArgs parseArgs(const QStringList& args) {
         const QString sub = positional.takeFirst().trimmed().toLower();
         if(sub == QLatin1String("status") || sub == QLatin1String("stop")) {
           if(!positional.isEmpty()) {
-            return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+            return fail(QStringLiteral("unexpected argument for %1").arg(name));
           }
           r.value = sub;
         } else if(sub == QLatin1String("start")) {
@@ -395,7 +397,7 @@ ParsedArgs parseArgs(const QStringList& args) {
           r.value = sub;
           r.taskId = positional.constFirst().trimmed();
         } else {
-          return fail(QStringLiteral("timer expects 'start <ID>', 'stop' or 'status', not '%1'").arg(sub));
+          return fail(QStringLiteral("timer expects 'start <ID>', 'stop' or 'status'"));
         }
       }
       break;
@@ -413,12 +415,12 @@ ParsedArgs parseArgs(const QStringList& args) {
         const QString sub = positional.takeFirst().trimmed().toLower();
         if(sub == QLatin1String("status") || sub == QLatin1String("stop")) {
           if(!positional.isEmpty()) {
-            return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+            return fail(QStringLiteral("unexpected argument for %1").arg(name));
           }
           r.value = sub;
         } else if(sub == QLatin1String("start")) {
           if(positional.size() > 1) {
-            return fail(QStringLiteral("unexpected argument '%1'").arg(positional.at(1)));
+            return fail(QStringLiteral("unexpected argument. Use tabless focus start [<ID>]"));
           }
           r.value = sub;
           if(positional.size() == 1) {
@@ -428,7 +430,7 @@ ParsedArgs parseArgs(const QStringList& args) {
             }
           }
         } else {
-          return fail(QStringLiteral("focus expects 'start [<ID>]', 'stop' or 'status', not '%1'").arg(sub));
+          return fail(QStringLiteral("focus expects 'start [<ID>]', 'stop' or 'status'"));
         }
       }
       break;
@@ -492,7 +494,7 @@ ParsedArgs parseArgs(const QStringList& args) {
         return notFor(QStringLiteral("profile"));
       }
       if(!positional.isEmpty()) {
-        return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+        return fail(QStringLiteral("unexpected argument for %1").arg(name));
       }
       break;
     case Verb::Help:
@@ -727,12 +729,12 @@ int findProfile(const Snapshot& s, const QString& wanted) {
   return found;
 }
 
-TaskRef findTask(const Snapshot& s, const QString& query, int preferred, int onlyProfile, QString* error) {
+TaskRef findTask(const Snapshot& s, const QString& query, int /*preferred*/, int onlyProfile, QString* error) {
   const QString key = query.trimmed();
   const bool byId = key.startsWith(QStringLiteral("id:"));
   const QString local = byId ? key.mid(3) : QString();
   TaskRef result;
-  QStringList matches;
+  int matches = 0;
   for(int pi = 0; pi < s.profiles.size(); ++pi) {
     if(onlyProfile >= 0 && onlyProfile != pi) {
       continue;
@@ -743,22 +745,19 @@ TaskRef findTask(const Snapshot& s, const QString& query, int preferred, int onl
       if(byId ? local != t.id : !matchesTaskAddress(t, key)) {
         continue;
       }
-      const QString candidate = QStringLiteral("--profile %1 id:%2 (%3)").arg(p.id, t.id, shownKey(t));
-      if(pi == preferred) {
-        matches.prepend(candidate);
-      } else {
-        matches.append(candidate);
-      }
+      ++matches;
       result = {pi, ti};
     }
   }
-  if(matches.size() == 1) {
+  if(matches == 1) {
     return result;
   }
   if(error != nullptr) {
-    *error = matches.isEmpty()
-                 ? QStringLiteral("no task '%1'").arg(key)
-                 : QStringLiteral("ambiguous task '%1', specify a single target: %2").arg(key, matches.join(QStringLiteral("; ")));
+    *error = matches == 0 ? QStringLiteral("no matching task. Check the ID with tabless list --json")
+                          : QStringLiteral(
+                                "ambiguous task (%1 matches). Run tabless list --profile <id> --json, "
+                                "then use --profile <id> id:<local-id>")
+                                .arg(matches);
   }
   return {};
 }
@@ -816,7 +815,7 @@ TaskRef resolveTaskArg(
   };
   const int active = findProfile(s, profile);
   if(!profile.isEmpty() && active < 0) {
-    why(QStringLiteral("unknown or ambiguous profile '%1'").arg(profile));
+    why(QStringLiteral("unknown or ambiguous profile. Specify --profile <id>"));
     return {};
   }
   if(arg.trimmed() != QLatin1String(".")) {
@@ -839,7 +838,7 @@ TaskRef resolveTaskArg(
       }
     }
   }
-  why(QStringLiteral("branch '%1' names no task unambiguously here; use --profile and id:<local-id>").arg(branch));
+  why(QStringLiteral("the current branch does not identify a unique task. Use --profile <id> id:<local-id>"));
   return {};
 }
 
@@ -1116,7 +1115,7 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
   };
 
   if(!r.profile.isEmpty() && findProfile(s, r.profile) < 0) {
-    return {kExitNotFound, {}, QStringLiteral("tabless: unknown or ambiguous profile '%1'\n").arg(r.profile)};
+    return {kExitNotFound, {}, QStringLiteral("tabless: unknown or ambiguous profile. Specify --profile <id>\n")};
   }
   if(r.verb == Verb::Now || r.verb == Verb::Status) {
     const NowResult hit = resolveNow(s, r.branch, r.profile, r.worktree);
@@ -1148,7 +1147,7 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
     const int pi = findProfile(s, r.profile);
     if(pi < 0) {
       resp.exitCode = kExitNotFound;
-      resp.err = QStringLiteral("tabless: no profile '%1'\n").arg(r.profile);
+      resp.err = QStringLiteral("tabless: no active profile. Open Tabless and select a profile.\n");
       return resp;
     }
     const ProfileData& p = s.profiles.at(pi);
@@ -1204,7 +1203,7 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
     const int pi = findProfile(s, r.profile);
     if(pi < 0) {
       resp.exitCode = kExitNotFound;
-      resp.err = QStringLiteral("tabless: no profile '%1'\n").arg(r.profile);
+      resp.err = QStringLiteral("tabless: no active profile. Open Tabless and select a profile.\n");
       return resp;
     }
     const ProfileData& p = s.profiles.at(pi);
@@ -1213,7 +1212,7 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
       statusId = findStatus(p.statuses, r.status);
       if(statusId.isEmpty()) {
         resp.exitCode = kExitNotFound;
-        resp.err = QStringLiteral("tabless: no column '%1' in profile '%2'\n").arg(r.status, p.name);
+        resp.err = QStringLiteral("tabless: no matching column. Check --status against the columns in the selected profile.\n");
         return resp;
       }
     }
@@ -1264,15 +1263,19 @@ QString cliText(const QString& key, const QString& language) {
       {QStringLiteral("today"), {"Today", "Сегодня"}},
       {QStringLiteral("added"), {"Added %1: %2", "Добавлено %1: %2"}},
       {QStringLiteral("addedTo"), {"Added %1 to %2: %3", "Добавлено %1 в «%2»: %3"}},
-      {QStringLiteral("profileWins"), {"+%1 not followed: --profile %2 was given", "+%1 не учтён: указан --profile %2"}},
+      {QStringLiteral("profileWins"),
+       {"Used --profile instead of the +profile in the task text", "Задача добавлена в профиль из --profile. Профиль в тексте не учтён."}},
       {QStringLiteral("done"), {"Done %1 · %2", "Задача %1 выполнена · %2"}},
       {QStringLiteral("doneTracked"), {"Done %1 in Tabless · %2", "Задача %1 выполнена в Tabless · %2"}},
       {QStringLiteral("alreadyDone"), {"Already done %1 · %2", "Задача %1 уже выполнена · %2"}},
       {QStringLiteral("alreadyDoneTracked"), {"Already done %1 in Tabless · %2", "Задача %1 уже выполнена в Tabless · %2"}},
       {QStringLiteral("doneReminder"), {"Completed reminder %1 · %2", "Напоминание %1 завершено · %2"}},
       {QStringLiteral("alreadyDoneReminder"), {"Reminder %1 already completed · %2", "Напоминание %1 уже завершено · %2"}},
-      {QStringLiteral("doneFailed"), {"Could not complete %1.", "Не удалось завершить %1."}},
-      {QStringLiteral("resultMissing"), {"Could not verify the status of %1.", "Не удалось проверить статус задачи %1."}},
+      {QStringLiteral("doneFailed"),
+       {"Could not complete the task. Check its status in Tabless.", "Не удалось завершить задачу. Проверьте её статус в Tabless."}},
+      {QStringLiteral("resultMissing"),
+       {"Could not verify the task status. Check it in Tabless before retrying.",
+        "Не удалось проверить статус задачи. Проверьте его в Tabless перед повторной попыткой."}},
       {QStringLiteral("noDoneColumn"),
        {"Set a column to the Done stage on this board before completing a task.",
         "Чтобы завершить задачу, назначьте одной из колонок этой доски этап «Готово»."}},

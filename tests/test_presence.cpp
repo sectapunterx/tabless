@@ -8,17 +8,20 @@
 #include "AppController.h"
 #include "Models.h"
 
+#include "cal/OutlookWatch.h"
 #include "notify/NotificationCenter.h"
 #include "notify/NotifyPayload.h"
 #include "platform/Autostart.h"
 #include "platform/GlobalHotkey.h"
 #include "platform/Paths.h"
 
+#include <QAbstractEventDispatcher>
 #include <QApplication>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -49,6 +52,34 @@ struct AutostartRoot {
 };
 
 }  // namespace
+
+#ifdef Q_OS_WIN
+TEST(Presence, OutlookStopWakesAnAlreadyIdleEventLoop) {
+  ASSERT_TRUE(QStandardPaths::isTestModeEnabled());  // no Outlook instance or polling timer
+  QSemaphore sleeping;
+  heap::cal::OutlookWatch watch;
+  QObject::connect(
+      &watch,
+      &QThread::started,
+      &watch,
+      [&] {
+        if(auto* pump = QAbstractEventDispatcher::instance()) {
+          QObject::connect(
+              pump,
+              &QAbstractEventDispatcher::aboutToBlock,
+              pump,
+              [&] {
+                sleeping.release();
+              },
+              Qt::SingleShotConnection);
+        }
+      },
+      Qt::DirectConnection);
+  watch.start();
+  EXPECT_TRUE(sleeping.tryAcquire(1, 5000));
+  EXPECT_TRUE(watch.stop(5000));
+}
+#endif
 
 TEST(Presence, NativeBackendsRelayTheWholeTraySurfaceAndRespectTheAbsenceOfAnIcon) {
   using Center = heap::notify::NotificationCenter;
@@ -503,8 +534,19 @@ TEST(Presence, TrayMeetingOpensItsDateAndRefusesAnIdenticalIdAfterSwitchingProfi
   EXPECT_EQ(opened.at(0).at(2).toDate(), event.date);
   c.setActiveProfileId(profiles.b);
   c.events()->upsert(event);
+  const auto current = trayItem(c, QStringLiteral("next"));
+  ASSERT_EQ(meeting.value("text"), current.value("text"));
+  const auto snapshot = [](const QVariantMap& row) {
+    using Item = heap::notify::NotificationCenter::TrayItem;
+    return QVector<Item>{
+        {row.value("action").toString(), row.value("text").toString(), row.value("hint").toString(), row.value("enabled").toBool()}};
+  };
+  EXPECT_NE(snapshot(meeting), snapshot(current));
+  EXPECT_EQ(snapshot(current), snapshot(trayItem(c, QStringLiteral("next"))));
   emit tray->trayItemTriggered(meeting.value("action").toString());
   EXPECT_EQ(opened.count(), 1);
+  emit tray->trayItemTriggered(current.value("action").toString());
+  EXPECT_EQ(opened.count(), 2);
 }
 
 TEST(Presence, ExpiredTrayQuietHoursCannotTurnThemselvesBackOn) {

@@ -21,7 +21,7 @@ import "PlainText.js" as Plain
 //  • "прикрепить к …" → the entry links the task ([[id]]), so the task's
 //                      backlinks list it
 Popup {
-    PopupArrival { popup: root }
+    PopupArrival { popup: root; immediate: true }
     id: root
     // Standalone it is the whole window — there is nothing behind it to
     // dim or block, so no scrim.
@@ -175,10 +175,14 @@ Popup {
     onAboutToHide: {
         if (editor.activeFocus && editor.inputMethodComposing) InputMethod.commit();
         at.dismiss();
-        if (taskPicker.visible) taskPicker.close();
-        if (destinationMenu.visible) destinationMenu.close();
         if (labelBox.popup.visible) labelBox.popup.close();
-        if (attachMenu.visible) attachMenu.close();
+        labelBox.labels = [];
+        // These menus hold the tasks and destinations of this capture.
+        for (const host of [taskPickerHost, destinationHost, attachHost]) {
+            const popup = host.item as Popup;
+            if (popup && popup.visible) popup.close();
+            host.active = false;
+        }
         root._keepDraft();
     }
     onAttachIdChanged: {
@@ -318,6 +322,7 @@ Popup {
                 font.pixelSize: Theme.fsXs
             }
             MenuChoice {
+                id: destinationButton
                 objectName: "quick-note-target"
                 visible: !!root._targetId
                 Layout.maximumWidth: root.availableWidth * (root.availableWidth < Theme.px(450) ? 0.56 : 0.43)
@@ -325,19 +330,30 @@ Popup {
                 // Where it goes, before it goes there.
                 text: root._targetText
                 available: !!root._targetId
-                onActivated: { at.dismiss(); destinationMenu.popup(); }
-                AppMenu {
-                    id: destinationMenu
-                    AppMenuItem {
-                        text: I18n.t("quickNote.titleInto").arg(root._target)
-                        marked: !root.forceNew
-                        onTriggered: { root.forceNew = false; root._targetMoved = false; editor.forceActiveFocus(); }
-                    }
-                    AppMenuItem {
-                        objectName: "quick-note-force-new"
-                        text: I18n.t("quickNote.titleNew")
-                        marked: root.forceNew
-                        onTriggered: { root.forceNew = true; editor.forceActiveFocus(); }
+                onActivated: {
+                    at.dismiss();
+                    destinationHost.active = true;
+                    const menu = destinationHost.item as AppMenu;
+                    menu.popup();
+                }
+                Loader {
+                    id: destinationHost
+                    active: false
+                    visible: false
+                    sourceComponent: AppMenu {
+                        parent: destinationButton
+                        objectName: "quick-note-target-menu"
+                        AppMenuItem {
+                            text: I18n.t("quickNote.titleInto").arg(root._target)
+                            marked: !root.forceNew
+                            onTriggered: { root.forceNew = false; root._targetMoved = false; editor.forceActiveFocus(); }
+                        }
+                        AppMenuItem {
+                            objectName: "quick-note-force-new"
+                            text: I18n.t("quickNote.titleNew")
+                            marked: root.forceNew
+                            onTriggered: { root.forceNew = true; editor.forceActiveFocus(); }
+                        }
                     }
                 }
             }
@@ -526,45 +542,57 @@ Popup {
                     text: root.attachId.length ? I18n.t("quickNote.attachTo").arg(root._taskLabel(root.attachTask) || root.attachId)
                            : suggested.visible ? I18n.t("work.otherTask") : I18n.t("quickNote.attach")
                     actionHint: root.attachId && root.attachTask.title ? root.attachTask.title : ""
-                    onActivated: { at.dismiss(); attachMenu.openList(); }
-                    AppMenu {
-                        id: attachMenu
-                        property var tasks: []
-                        function openList() {
-                            const out = [];
-                            const seen = {};
-                            const add = (t) => { if (t && t.id && !seen[t.id] && out.length < 8) { seen[t.id] = true; out.push(t); } };
-                            if (root.suggestion && WorkContext.history.valid(root.suggestion)) add(AppController.taskById(root.suggestion.id));
-                            if (WorkContext.branchTask) add(AppController.taskById(WorkContext.branchTask));
-                            if (root.attachId.length) add(root.attachTask);
-                            const day = AppController.todayData(new Date(), false);
-                            (day.inProgress || []).forEach(t => { if (!t.profileId || t.profileId === root._owner) add(AppController.taskById(t.id)); });
-                            attachMenu.tasks = out;
-                            attachMenu.popup();
-                        }
-                        Instantiator {
-                            model: attachMenu.tasks
-                            delegate: AppMenuItem {
-                                id: attachRow
-                                required property var modelData
-                                text: [attachRow.modelData.externalKey || attachRow.modelData.id, attachRow.modelData.title].filter(Boolean).join(" · ")
-                                marked: attachRow.modelData.id === root.attachId
-                                onTriggered: root._attach(attachRow.modelData.id)
+                    onActivated: {
+                        at.dismiss();
+                        attachHost.active = true;
+                        attachHost.menu.openList();
+                    }
+                    Loader {
+                        id: attachHost
+                        active: false
+                        visible: false
+                        readonly property var menu: item
+                        sourceComponent: AppMenu {
+                            id: attachMenu
+                            parent: attachButton
+                            objectName: "quick-note-attach-menu"
+                            property var tasks: []
+                            function openList() {
+                                const out = [];
+                                const seen = {};
+                                const add = (t) => { if (t && t.id && !seen[t.id] && out.length < 8) { seen[t.id] = true; out.push(t); } };
+                                if (root.suggestion && WorkContext.history.valid(root.suggestion)) add(AppController.taskById(root.suggestion.id));
+                                if (WorkContext.branchTask) add(AppController.taskById(WorkContext.branchTask));
+                                if (root.attachId.length) add(root.attachTask);
+                                const day = AppController.todayData(new Date(), false);
+                                (day.inProgress || []).forEach(t => { if (!t.profileId || t.profileId === root._owner) add(AppController.taskById(t.id)); });
+                                attachMenu.tasks = out;
+                                attachMenu.popup();
                             }
-                            onObjectAdded: (index, object) => attachMenu.insertItem(index, object)
-                            onObjectRemoved: (index, object) => attachMenu.removeItem(object)
-                        }
-                        AppMenuSeparator { visible: attachMenu.tasks.length > 0 }
-                        AppMenuItem {
-                            objectName: "quick-note-attach-choose"
-                            text: I18n.t("quickNote.chooseTask")
-                            onTriggered: Qt.callLater(() => { if (root.opened) taskPicker.showAt(attachButton); })
-                        }
-                        AppMenuItem {
-                            objectName: "quick-note-attach-none"
-                            text: I18n.t("quickNote.attachNone")
-                            marked: root.attachId.length === 0
-                            onTriggered: root._attach("")
+                            Instantiator {
+                                model: attachMenu.tasks
+                                delegate: AppMenuItem {
+                                    id: attachRow
+                                    required property var modelData
+                                    text: [attachRow.modelData.externalKey || attachRow.modelData.id, attachRow.modelData.title].filter(Boolean).join(" · ")
+                                    marked: attachRow.modelData.id === root.attachId
+                                    onTriggered: root._attach(attachRow.modelData.id)
+                                }
+                                onObjectAdded: (index, object) => attachMenu.insertItem(index, object)
+                                onObjectRemoved: (index, object) => attachMenu.removeItem(object)
+                            }
+                            AppMenuSeparator { visible: attachMenu.tasks.length > 0 }
+                            AppMenuItem {
+                                objectName: "quick-note-attach-choose"
+                                text: I18n.t("quickNote.chooseTask")
+                                onTriggered: Qt.callLater(root._chooseTask, root._owner)
+                            }
+                            AppMenuItem {
+                                objectName: "quick-note-attach-none"
+                                text: I18n.t("quickNote.attachNone")
+                                marked: root.attachId.length === 0
+                                onTriggered: root._attach("")
+                            }
                         }
                     }
                 }
@@ -584,11 +612,23 @@ Popup {
         }
     }
 
-    WorkItemPicker {
-        id: taskPicker
-        objectName: "quick-note-task-picker"
-        selectedId: root.attachId
-        onPicked: id => root._attach(id)
+    function _chooseTask(owner) {
+        if (!root.opened || owner !== root._owner || owner !== AppController.activeProfileId) return;
+        taskPickerHost.active = true;
+        const picker = taskPickerHost.item as WorkItemPicker;
+        picker.showAt(attachButton);
+    }
+
+    Loader {
+        id: taskPickerHost
+        active: false
+        visible: false
+        sourceComponent: WorkItemPicker {
+            objectName: "quick-note-task-picker"
+            parent: attachButton.Overlay.overlay
+            selectedId: root.attachId
+            onPicked: id => root._attach(id)
+        }
     }
 
     MentionAutocomplete {

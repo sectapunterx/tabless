@@ -1,7 +1,7 @@
 # Building Tabless from source
 
 To install a release, see [desktop packages](DISTRIBUTION.md#stable-packages).
-To build 0.14.4, start at the repository root with CMake 3.21 or newer,
+To build 0.14.5, start at the repository root with CMake 3.21 or newer,
 Ninja, a C and C++20 toolchain, zlib development files and Qt 6.9 or newer.
 
 The app uses Qt Core, Gui, Widgets, QML, Quick, Quick Controls 2, Network

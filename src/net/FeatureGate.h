@@ -148,9 +148,8 @@ Change noteSuccess(FeatureRecord& r, const QDateTime& now);
 // Dispatch by outcomeOf(httpStatus).
 Change noteAnswer(FeatureRecord& r, int httpStatus, const QString& host, qint64 retryAfterSecs, const QDateTime& now);
 
-// "feature codeowners paused: 6 × HTTP 500 since 15:23 on host gitlab.x.ru"
-// — for the owner to show the server's admins.
-QString pauseLogLine(const QString& feature, const FeatureRecord& r);
+// No host, feature identifier, timestamps or arbitrary server text.
+QString pauseLogLine(const FeatureRecord& r);
 
 class FeatureGate : public QObject {
   Q_OBJECT

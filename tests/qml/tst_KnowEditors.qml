@@ -191,6 +191,9 @@ TestCase {
         const id = AppController.newDocPage("Page probe");
         tc.pages.push(id);
         const nv = makeNotes(1200);
+        nv._switchNoteMode("live");
+        verify(findChild(nv, "notes-live").visible);
+        compare(findChild(nv, "knowledge-page"), null);
         nv.openPage(id);
         const page = findChild(nv, "knowledge-page");
         verify(page.visible);
@@ -224,7 +227,17 @@ TestCase {
         tryVerify(function () { return nv._external.length === 1; });
         compare(nv._external[0].label, "RFC 6585");
         compare(nv._external[0].title, "429 Too Many Requests");
-        verify(findChild(nv, "incoming-" + other) !== null);
+        const column = findChild(nv, "notes-links-pane");
+        const incoming = "incoming-" + other;
+        tryVerify(() => !!findChild(column, incoming));
+        nv.width = 700;
+        tryVerify(() => !!findChild(nv, "notes-links-inline"));
+        const inline = findChild(nv, "notes-links-inline");
+        tryVerify(() => !!findChild(inline, incoming));
+        tryVerify(() => !findChild(column, incoming), 2000, "the hidden column still built the same link");
+        nv.width = 1200;
+        tryVerify(() => !!findChild(column, incoming));
+        tryVerify(() => !findChild(nv, "notes-links-inline"));
     }
 
     function test_link_search_reaches_the_last_address_without_listing_code_or_duplicates() {
@@ -271,6 +284,30 @@ TestCase {
         index.update("home", "same", source, null);
         index.clear();
         tryCompare(index, "busy", false, 5000);
+        compare(index.total, 0);
+    }
+
+    function test_link_scan_keeps_issue_keys_and_urls_in_the_same_revision() {
+        const index = createTemporaryQmlObject("import TodoCpp; NoteWebLinks {}", host);
+        const body = "APP-1 then [[APP-2|retry]] and #APP-1 `APP-3` [Docs](https://corp.example/guide)";
+        index.update("work", "same", body, null);
+        tryCompare(index, "busy", false);
+        compare(index.taskKeys.join(","), "APP-1,APP-2");
+        compare(index.total, 1);
+        index.update("work", "same", "Deploying...\n".repeat(1600) + "\n#OLD-4 " + body, null);
+        index.update("home", "same", "[[HOME-5]]", null);
+        compare(index.taskKeys.length, 0);
+        compare(index.total, 0);
+        tryCompare(index, "busy", false);
+        compare(index.taskKeys.join(","), "HOME-5");
+        compare(index.total, 0);
+        index.update("home", "same", "nothing linked", null);
+        compare(index.taskKeys.length, 0);
+        verify(!index.busy);
+        index.update("home", "same", body, null);
+        index.clear();
+        tryCompare(index, "busy", false);
+        compare(index.taskKeys.length, 0);
         compare(index.total, 0);
     }
 
@@ -387,13 +424,13 @@ TestCase {
         const nv = liveNotes(n, 1200);
         nv.keysLive = false;
         keyClick(Qt.Key_F2);
-        verify(!findChild(nv, "note-rename").opened, "F2 behind a panel");
+        compare(findChild(nv, "note-rename"), null, "F2 behind a panel");
         nv.keysLive = true;
         nv.openPage(p);
         keyClick(Qt.Key_F2);
         const pr = findChild(nv, "knowledge-page-rename");
         tryVerify(function () { return pr.opened; });
-        verify(!findChild(nv, "note-rename").opened);
+        compare(findChild(nv, "note-rename"), null);
         pr.close();
     }
 
@@ -516,10 +553,12 @@ TestCase {
     // KNOW-5: a one-letter edit keeps CRLF and no-break spaces elsewhere.
     function test_a_page_edit_keeps_line_endings() {
         const p = AppController.newDocPage("Raw page"); tc.pages.push(p);
-        AppController.setDocPageBody(p, "# Raw page\r\n\r\nkeep this\r\n\r\nline two");
+        const raw = "# Raw page\r\n\r\nkeep this\r\n\r\nline two";
+        AppController.setDocPageBody(p, raw);
         const nv = makeNotes(1200);
         nv.openPage(p);
         const live = findChild(findChild(nv, "knowledge-page"), "docpage-live");
+        compare(live.rawText, raw);
         live.editLine(4, false);
         typeStr("Q");
         nv._flushPending();

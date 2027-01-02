@@ -22,6 +22,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QTime>
 
@@ -571,6 +572,46 @@ TEST(RoundTrip, AV4FileWithoutMetaLoadsWithDefaults) {
   EXPECT_EQ(t.externalMeta, ExternalMeta{});
   EXPECT_EQ(t.externalMeta.commentCount, -1);
   EXPECT_FALSE(t.externalMeta.crossProject);
+}
+
+TEST(RoundTrip, LiveTaskAndNoteKeepCompactBytes) {
+  const QByteArray bytes =
+      R"({"notes":[{"body":"first\nsecond","created":"2026-03-04T10:11:12.123Z","folder":"work","frontmatter":"tags: [read]",)"
+      R"("id":"n1","pinned":true,"title":"Review","updated":"2026-03-04T11:12:13.234Z","vaultHash":"abc","vaultPath":"work/review.md",)"
+      R"("vaultSource":"12345678-9abc-4def-8123-456789abcdef"}],)"
+      R"("tasks":[{"archived":false,"branch":"","desc":"line 1\nline 2","formerIds":["T-2","T-1"],"future":{"flag":true},)"
+      R"("id":"T-3","labels":[{"color":"","id":"x"}],"priority":"","rank":1.5,"scheduledMinutes":1440,"status":"todo",)"
+      R"("statusChangedAt":"2026-03-04T10:11:12.123Z","title":"Проверить","unknown":null}]})";
+  const QJsonObject parsed = QJsonDocument::fromJson(bytes).object();
+  QJsonObject saved;
+  saved["tasks"] = heap::state::tasksToJson(heap::state::tasksFromJson(parsed["tasks"].toArray()));
+  saved["notes"] = heap::state::notesToJson(heap::state::notesFromJson(parsed["notes"].toArray()));
+  EXPECT_EQ(QJsonDocument(saved).toJson(QJsonDocument::Compact), bytes);
+}
+
+TEST(RoundTrip, TaskFieldsThatDependOnLaterKeysUseTheWholeObject) {
+  QJsonObject o;
+  o["formerIds"] = QJsonArray{"OLD-2", "", "T-1", 42, "OLD-2", "OLD-1"};
+  o["id"] = "T-1";
+  o["scheduledAt"] = "2026-03-04T10:00:00";
+  o["scheduledMinutes"] = 1441;
+  o["deadline"] = "2026-03-05";
+  o["hasTime"] = true;
+  o["dueHasTime"] = false;
+  o["labels"] = "invalid";
+  o["local"] = 42;
+  o["ID"] = "opaque";
+  const Task t = heap::state::taskFromJson(o);
+  EXPECT_EQ(t.formerIds, (QStringList{QStringLiteral("OLD-2"), QStringLiteral("OLD-1")}));
+  EXPECT_EQ(t.scheduledMinutes, 1440);
+  EXPECT_FALSE(t.dueAt.isValid());
+  EXPECT_FALSE(t.scheduledHasTime);
+  EXPECT_EQ(t.extra, (QJsonObject{{QStringLiteral("ID"), QStringLiteral("opaque")}}));
+  o.remove("dueHasTime");
+  o["scheduledMinutes"] = -1;
+  const Task legacy = heap::state::taskFromJson(o);
+  EXPECT_TRUE(legacy.scheduledHasTime);
+  EXPECT_EQ(legacy.scheduledMinutes, 0);
 }
 
 // ── Property test ──

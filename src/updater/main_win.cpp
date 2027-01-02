@@ -26,6 +26,7 @@
 // No Qt here: the exe has to run on its own from the temp folder.
 
 #include "updater/BundleSwap.h"
+#include "updater/InstallNotice.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -45,21 +46,18 @@
 #include <shellapi.h>
 
 namespace fs = std::filesystem;
+namespace notice = heap::updater::notice;
 
 namespace {
 
 constexpr DWORD kWaitForHeapMs = 2 * 60 * 1000;
-
-std::string lastError(const char* what) {
-  return std::string(what) + " (Windows error " + std::to_string(GetLastError()) + ")";
-}
 
 void writeResult(const fs::path& file, const std::string& error) {
   if(file.empty()) {
     return;
   }
   std::ofstream out(file, std::ios::binary | std::ios::trunc);
-  out << (error.empty() ? std::string("ok\n") : "error\n" + error + "\n");
+  out << notice::encode(error);
 }
 
 void waitForExit(DWORD pid) {
@@ -81,8 +79,7 @@ bool runAndWait(const std::wstring& file, const std::wstring& params, bool hidde
   info.lpParameters = params.c_str();
   info.nShow = hidden ? SW_HIDE : SW_SHOWNORMAL;
   if(!ShellExecuteExW(&info) || info.hProcess == nullptr) {
-    error = GetLastError() == ERROR_CANCELLED ? std::string("the administrator prompt was declined")
-                                              : lastError("could not start the installer");
+    error = GetLastError() == ERROR_CANCELLED ? notice::promptDeclined : notice::installerStart;
     return false;
   }
   WaitForSingleObject(info.hProcess, INFINITE);
@@ -186,7 +183,7 @@ std::string installSetup(const fs::path& package) {
   if(!runAndWait(package.wstring(), L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" + scope, false, code, error)) {
     return error;
   }
-  return code == 0 ? std::string() : "the installer exited with code " + std::to_string(code);
+  return code == 0 ? std::string() : notice::installerFailed;
 }
 
 std::string installPortable(const fs::path& package, const fs::path& target) {
@@ -195,7 +192,7 @@ std::string installPortable(const fs::path& package, const fs::path& target) {
   fs::remove_all(staging, ec);
   fs::create_directories(staging, ec);
   if(ec) {
-    return "cannot create " + staging.string() + ": " + ec.message();
+    return notice::stagingFailed;
   }
   wchar_t sysDir[MAX_PATH] = {};
   GetSystemDirectoryW(sysDir, MAX_PATH);
@@ -203,10 +200,10 @@ std::string installPortable(const fs::path& package, const fs::path& target) {
   DWORD code = 0;
   std::string error;
   if(!runAndWait(tar.wstring(), L"-xf " + quoted(package) + L" -C " + quoted(staging), true, code, error)) {
-    return "could not start tar.exe to unpack the update";
+    return notice::unpackTool;
   }
   if(code != 0) {
-    return "tar.exe could not unpack the update (code " + std::to_string(code) + ")";
+    return notice::unpackFailed;
   }
   if(!heap::updater::swapBundle(staging, target, error)) {
     fs::remove_all(staging, ec);
@@ -248,20 +245,20 @@ int WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, PWSTR /*cmdL
   const std::wstring mode = args[L"--mode"];
   const std::wstring expected = lowered(args[L"--sha256"]);
   if(package.empty() || target.empty() || exe.empty() || expected.size() != 64 || (mode != L"setup" && mode != L"portable")) {
-    writeResult(result, "The Tabless updater is missing required arguments.");
+    writeResult(result, notice::missingArgs);
     return 2;
   }
 
   // Locked first, then checked: what is checked is what gets installed.
   const HANDLE lock = lockPackage(package);
   if(lock == INVALID_HANDLE_VALUE) {
-    writeResult(result, lastError("could not open the downloaded update"));
+    writeResult(result, notice::packageMissing);
     relaunch(exe, target);
     return 1;
   }
   if(sha256Of(lock) != expected) {
     CloseHandle(lock);
-    writeResult(result, "the downloaded update changed after it was checked");
+    writeResult(result, notice::packageChanged);
     relaunch(exe, target);
     return 1;
   }

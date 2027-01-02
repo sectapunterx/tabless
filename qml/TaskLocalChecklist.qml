@@ -49,37 +49,42 @@ ColumnLayout {
         root._rowDraft = draft.text || row.text;
         const stamp = Qt.md5(JSON.stringify([row.text, row.cardId || ""]));
         if (draft.origin && draft.origin !== stamp && resume !== stamp) {
+            const resumeRow = resumePrompt.obtain();
             resumeRow.stamp = stamp;
             resumeRow.open();
             return;
         }
         root._editId = id;
     }
-    SmallDialog {
-        id: resumeRow
-        objectName: "cl-resume-row"
-        property string stamp: ""
-        title: I18n.t("ticket.step.changed")
-        fact: root._rowDraft
-        buttons: [
-            PillButton {
-                text: I18n.t("ticket.draft.clear")
-                onClicked: {
-                    if (Form.current(AppController, root._rowForm))
-                        Form.clear(AppController, root._rowForm, root._rowDraft);
-                    resumeRow.close();
+    PopupSlot {
+        id: resumePrompt
+        host: root
+        factory: SmallDialog {
+            id: resumeRow
+            objectName: "cl-resume-row"
+            property string stamp: ""
+            title: I18n.t("ticket.step.changed")
+            fact: root._rowDraft
+            buttons: [
+                PillButton {
+                    text: I18n.t("ticket.draft.clear")
+                    onClicked: {
+                        if (Form.current(AppController, root._rowForm))
+                            Form.clear(AppController, root._rowForm, root._rowDraft);
+                        resumeRow.close();
+                    }
+                },
+                PillButton {
+                    text: I18n.t("ticket.draft.resume")
+                    primary: true
+                    onClicked: {
+                        resumeRow.close();
+                        if (Form.current(AppController, root._rowForm))
+                            root.startEdit(root._rowOrigin.itemId, resumeRow.stamp);
+                    }
                 }
-            },
-            PillButton {
-                text: I18n.t("ticket.draft.resume")
-                primary: true
-                onClicked: {
-                    resumeRow.close();
-                    if (Form.current(AppController, root._rowForm))
-                        root.startEdit(root._rowOrigin.itemId, resumeRow.stamp);
-                }
-            }
-        ]
+            ]
+        }
     }
     function finishEdit(text: string, commit: bool): bool {
         if (root._finishing || !root._editId) return false;
@@ -142,7 +147,7 @@ ColumnLayout {
     }
     function handleBack() {
         if (!root._here) return false;
-        if (itemMenu.visible) { itemMenu.close(); return true; }
+        if (itemOptions.visible) { itemOptions.close(); return true; }
         if (root._editId) {
             root._focusId = root._editId;
             root.finishEdit(root._rowDraft, false);
@@ -182,9 +187,9 @@ ColumnLayout {
         root._insertLevel = 1;
         root.adding = false;
         root.textMode = false;
-        resumeRow.close();
-        itemMenu.close();
-        itemMenu.item = ({});
+        resumePrompt.close();
+        itemOptions.close();
+        if (itemOptions.instance) itemOptions.instance.item = ({});
         root.loadText({});
         root.loadStep(AppController.taskInput(root.taskId, "step"));
         root._profile = AppController.activeProfileId;
@@ -387,26 +392,30 @@ ColumnLayout {
         onActiveFocusChanged: if (!activeFocus) root.saveText()
     }
 
-    AppMenu {
-        id: itemMenu
-        objectName: "cl-menu"
-        property var item: ({})
-        AppMenuItem {
-            text: I18n.t("local.checklist.edit")
-            onTriggered: root.startEdit(itemMenu.item.id)
-        }
-        AppMenuItem {
-            text: itemMenu.item.cardId ? I18n.t("local.checklist.backToList") : I18n.t("local.checklist.toCard")
-            onTriggered: {
-                if (itemMenu.item.cardId) AppController.checklistCardBack(root.taskId, itemMenu.item.id);
-                else AppController.checklistItemToCard(root.taskId, itemMenu.item.id);
+    PopupSlot {
+        id: itemOptions
+        host: root
+        factory: AppMenu {
+            id: itemMenu
+            objectName: "cl-menu"
+            property var item: ({})
+            AppMenuItem {
+                text: I18n.t("local.checklist.edit")
+                onTriggered: root.startEdit(itemMenu.item.id)
             }
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            text: I18n.t("local.checklist.remove")
-            danger: true
-            onTriggered: AppController.removeChecklistItem(root.taskId, itemMenu.item.id)
+            AppMenuItem {
+                text: itemMenu.item.cardId ? I18n.t("local.checklist.backToList") : I18n.t("local.checklist.toCard")
+                onTriggered: {
+                    if (itemMenu.item.cardId) AppController.checklistCardBack(root.taskId, itemMenu.item.id);
+                    else AppController.checklistItemToCard(root.taskId, itemMenu.item.id);
+                }
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                text: I18n.t("local.checklist.remove")
+                danger: true
+                onTriggered: AppController.removeChecklistItem(root.taskId, itemMenu.item.id)
+            }
         }
     }
 
@@ -492,6 +501,7 @@ ColumnLayout {
             } else if (vim && e.key === Qt.Key_C && !e.modifiers) {
                 if (!row.modelData.cardId) row.act(() => AppController.checklistItemToCard(root.taskId, row.itemId));
             } else if (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier))) {
+                const itemMenu = itemOptions.obtain();
                 itemMenu.item = row.modelData;
                 itemMenu.popup(row, 0, row.height);
             } else return;
@@ -513,7 +523,11 @@ ColumnLayout {
         HoverHandler { id: rowHover }
         TapHandler {
             acceptedButtons: Qt.RightButton
-            onTapped: { itemMenu.item = row.modelData; itemMenu.popup(); }
+            onTapped: {
+                const menu = itemOptions.obtain();
+                menu.item = row.modelData;
+                menu.popup();
+            }
         }
 
         RowLayout {

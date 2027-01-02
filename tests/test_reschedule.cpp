@@ -399,13 +399,46 @@ TEST_F(RescheduleTest, TodayCanFindAndPlaceATaskOutsideTheFirstPage) {
   }
   app_->tasks()->reset(all);
   const auto page = app_->todaySlotChoices(kDay, 10, 10.5, false);
-  EXPECT_EQ(page.value("rows").toList().size(), 50);
+  const auto rows = page.value("rows").toList();
+  ASSERT_EQ(rows.size(), 50);
   EXPECT_TRUE(page.value("more").toBool());
   EXPECT_EQ(page.value("total").toInt(), 130);
+  const auto expanded = app_->todaySlotChoices(kDay, 10, 10.5, false, 130);
+  EXPECT_FALSE(expanded.value("more").toBool());
+  EXPECT_EQ(expanded.value("rows").toList().mid(0, rows.size()), rows);
+  for(qsizetype i = 0; i < rows.size(); ++i) {
+    EXPECT_EQ(rows.at(i).toMap().value("id").toString(), all.at(i).id);
+  }
   const auto found = app_->todaySlotChoices(kDay, 10, 10.5, false, 50, "pg-128").value("rows").toList();
   ASSERT_EQ(found.size(), 1);
   ASSERT_TRUE(app_->placeIntoTodaySlot(found.constFirst().toMap()));
   EXPECT_EQ(task("PG-128").scheduledAt, QDateTime(kDay, QTime(10, 0)));
+}
+
+TEST_F(RescheduleTest, TodaySlotSearchRespectsOtherProfilesReservationsEvenForMatchingIds) {
+  const auto owner = app_->activeProfileId();
+  auto booked = makeTask("SAME-1");
+  booked.scheduledAt = QDateTime(kDay, QTime(10, 15));
+  booked.scheduledHasTime = true;
+  booked.estimateMinutes = 90;
+  booked.scheduledMinutes = 45;
+  app_->tasks()->reset({booked});
+  ASSERT_FALSE(app_->createProfile(QStringLiteral("Slot search")).isEmpty());
+  app_->tasks()->reset({makeTask(booked.id)});
+  const auto offers = [&](double hour, bool all) {
+    return app_->todaySlotChoices(kDay, hour, hour + 0.5, all).value("rows").toList();
+  };
+  EXPECT_EQ(offers(10, false).size(), 1);
+  EXPECT_TRUE(offers(10, true).isEmpty());
+  EXPECT_EQ(offers(11, true).size(), 1);
+  const auto blocks = app_->todayData(kDay, true).value("blocks").toList();
+  ASSERT_EQ(blocks.size(), 1);
+  const auto reservation = blocks.constFirst().toMap();
+  EXPECT_EQ(reservation.value("profileId").toString(), owner);
+  EXPECT_DOUBLE_EQ(reservation.value("start").toDouble(), 10.25);
+  EXPECT_DOUBLE_EQ(reservation.value("end").toDouble(), 11);
+  EXPECT_EQ(reservation.value("title").toString(), booked.title);
+  app_->setActiveProfileId(owner);
 }
 
 TEST_F(RescheduleTest, TodayOffersAnExplicitPartialBlockAndRechecksTheSlotAndProfile) {

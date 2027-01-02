@@ -158,13 +158,20 @@ Day buildDay(const QDate& date,
   std::stable_sort(d.blocks.begin(), d.blocks.end(), [](const Block& a, const Block& b) {
     return a.start < b.start || (a.start == b.start && a.end < b.end);
   });
-  // Overlaps: each block names what shares its time.
-  for(int i = 0; i < d.blocks.size(); ++i) {
-    for(int j = 0; j < d.blocks.size(); ++j) {
-      if(i != j && d.blocks.at(i).busy && d.blocks.at(j).busy && d.blocks[i].start < d.blocks[j].end &&
-         d.blocks[j].start < d.blocks[i].end) {
-        d.blocks[i].overlapsWith << d.blocks[j].title;
-      }
+  // A block intersects an earlier busy interval iff it intersects the one
+  // that ends last. Every shorter live interval already met that one.
+  // Today asks for names only for a visible row, never for every pair.
+  Block* latest = nullptr;
+  for(Block& b : d.blocks) {
+    if(!b.busy) {
+      continue;
+    }
+    if(latest != nullptr && latest->end > b.start && latest->start < b.end) {
+      latest->conflict = true;
+      b.conflict = true;
+    }
+    if(latest == nullptr || latest->end < b.end) {
+      latest = &b;
     }
   }
 
@@ -196,8 +203,8 @@ Day buildDay(const QDate& date,
       meetingSpans.append({b.start, b.end});
     }
   }
-  const QVector<Span> meetingsU = merged(meetingSpans);
-  const QVector<Span> busyU = merged(allSpans);
+  const QVector<Span> meetingsU = merged(std::move(meetingSpans));
+  const QVector<Span> busyU = merged(std::move(allSpans));
   d.load.meetings = minutes(length(meetingsU));
   d.load.tasks = minutes(length(busyU) - length(meetingsU));
   if(workday) {
@@ -210,7 +217,7 @@ Day buildDay(const QDate& date,
     const double workLength = (workEnd - workStart) - length(lunchIn);
     QVector<Span> taken = busyU;
     taken += lunchIn;
-    const QVector<Span> inWork = clipped(merged(taken), workStart, workEnd);
+    const QVector<Span> inWork = clipped(merged(std::move(taken)), workStart, workEnd);
     d.load.free = std::max(0, minutes((workEnd - workStart) - length(inWork)));
     d.load.overWork = std::max(0, minutes(length(busyU) - workLength));
     // The free windows, as facts.

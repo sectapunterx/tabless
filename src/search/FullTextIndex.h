@@ -14,13 +14,21 @@ namespace heap::search {
 // parsing and lowercasing via O(1) QString COW equality checks.
 class FullTextIndex {
  public:
+  static constexpr int kCommandPreviewLimit = 8000;
+
   struct Section {
     QString label;
-    QString body;
+    // Share the original document across sections. The folded text is
+    // only for matching, never for reconstructing the original excerpt.
+    QString source;
     QString lowerHaystack;
+    qsizetype sourceStart = 0;
+    qsizetype sourceLength = 0;
     qsizetype bodyStart = 0;
     int line = 0;
     int bodyLine = 0;
+
+    QString bodyText(qsizetype offset = 0, qsizetype length = -1) const;
   };
 
   // Page the palette by document. Within one document, page by matching
@@ -29,6 +37,7 @@ class FullTextIndex {
     QString profileId;
     QString kind;
     QString id;
+    qsizetype firstProfile = 0;
   };
 
   QVariantList search(const QVector<Profile>& profiles,
@@ -41,12 +50,14 @@ class FullTextIndex {
                       int* total = nullptr,
                       const PaletteScope* scope = nullptr) const;
 
-  QVariantList entriesForProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const;
+  QVariantList entriesForProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel, qsizetype previewLimit = -1) const;
 
+  void removeProfile(const QString& id) const;
   void clear() const;
 
  private:
   struct CachedDoc {
+    QString id;
     QString title;
     QString folder;
     QString rawBody;
@@ -56,23 +67,21 @@ class FullTextIndex {
     QVector<Section> sections;
   };
 
-  struct CachedCatalog {
-    QString state;
-    QString profileName;
-    QHash<QString, CachedDoc> documents;
-    QVector<QString> order;
+  struct CachedProfile {
+    QString notesPrefix;
+    QString docsPrefix;
+    QVector<CachedDoc> notes;
+    QVector<CachedDoc> pages;
+    QString catalogState;
+    QString catalogProfileName;
+    QVector<CachedDoc> catalog;
   };
 
-  void syncCatalog(const Profile& p) const;
-  void syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const;
-  static CachedDoc buildDoc(
-      const QString& kind, const QString& idKey, const QString& title, const QString& folder, const QString& where, const QString& body);
+  static void syncCatalog(const Profile& p, CachedProfile& cache);
+  CachedProfile& syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const;
+  static void buildSections(CachedDoc& doc);
 
-  mutable QHash<QString, CachedCatalog> m_catalogByProfile;
-  mutable QHash<QString, QHash<QString, CachedDoc>> m_notesByProfile;
-  mutable QHash<QString, QHash<QString, CachedDoc>> m_docsByProfile;
-  mutable QHash<QString, QVector<QString>> m_noteOrder;
-  mutable QHash<QString, QVector<QString>> m_docOrder;
+  mutable QHash<QString, CachedProfile> m_profiles;
 };
 
 }  // namespace heap::search

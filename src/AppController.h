@@ -155,13 +155,15 @@ class AppController : public QObject {
   Q_PROPERTY(QString strictQuery READ strictQuery WRITE setStrictQuery NOTIFY strictQueryChanged)
   // Moves at local midnight, on resume and on a clock or zone change: every
   // "today" in the UI binds to this, so after midnight T goes to the new day.
-  Q_PROPERTY(QDate today READ today NOTIFY todayChanged)
+  // QML represents QDate as UTC midnight, which displays and schedules the
+  // previous day west of UTC. Keep C++ dates and cross the UI boundary in local time.
+  Q_PROPERTY(QDateTime today READ todayLocal NOTIFY todayChanged)
   // provider id → { name, icon, color } for the badge on a mirrored ticket
   // (HEAP-117). Constant and cheap: a board delegate reads this per card, and
   // integrationCatalog() rebuilds every provider's field list on each call.
   Q_PROPERTY(QVariantMap providerBadges READ providerBadges CONSTANT)
 
-  Q_PROPERTY(QDate selectedDate READ selectedDate WRITE setSelectedDate NOTIFY selectedDateChanged)
+  Q_PROPERTY(QDateTime selectedDate READ selectedLocalDate WRITE setSelectedLocalDate NOTIFY selectedDateChanged)
   Q_PROPERTY(QString theme READ theme WRITE setTheme NOTIFY themeChanged)
   Q_PROPERTY(QString density READ density WRITE setDensity NOTIFY densityChanged)
   Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
@@ -438,6 +440,18 @@ class AppController : public QObject {
   }
 
   void setSelectedDate(const QDate& d);
+
+  QDateTime todayLocal() const {
+    return today().startOfDay();
+  }
+
+  QDateTime selectedLocalDate() const {
+    return selectedDate().startOfDay();
+  }
+
+  void setSelectedLocalDate(const QDateTime& value) {
+    setSelectedDate(value.toLocalTime().date());
+  }
 
   QString theme() const {
     return m_theme;
@@ -787,10 +801,9 @@ class AppController : public QObject {
   // importAttachments(urls, true).
   Q_INVOKABLE bool clipboardHasAttachment() const;
   Q_INVOKABLE QVariantList importClipboardAttachments();
-  // A table on the clipboard (a web page's <table>, a spreadsheet's
-  // tab-separated rows, a spec page's glued cells) as a markdown pipe table,
-  // ready to insert; "" when the clipboard holds no table (TablePaste).
-  Q_INVOKABLE QString clipboardTableMarkdown() const;
+  // One clipboard snapshot for a note: the source text and its optional
+  // Markdown table. A log or oversized text skips the HTML representation.
+  Q_INVOKABLE QVariantMap clipboardNotePaste() const;
   // Notes → Import → a table (dogfood 2026-10-23 #9). `source` is a file
   // (url or path) or "clipboard". .xlsx / .csv / .tsv read as sheets; any
   // other file as text whose separator is found or chosen. options:
@@ -1522,7 +1535,7 @@ class AppController : public QObject {
 
   // ---- Diagnostics (HEAP-64) ----
   // Open the rotating-log directory in the system file manager.
-  Q_INVOKABLE void openLogsFolder() const;
+  Q_INVOKABLE void openLogsFolder();
   // Optional local diagnostics and an explicit, length-checked handoff
   // of exactly the text the user approved. No implicit clipboard writes.
   Q_INVOKABLE QString issueReportBody() const;
@@ -2550,7 +2563,9 @@ class AppController : public QObject {
   }
 
   Q_INVOKABLE QString importProfileFromJson(const QString& jsonText, bool activate = true);
-  Q_INVOKABLE QVariantList commandPaletteEntries() const;
+  // commandLine already searches the active task model. Export only the rows
+  // needed for its recents, plus searchable entries from other profiles.
+  Q_INVOKABLE QVariantList commandPaletteEntries(const QStringList& activeTaskIds = {}) const;
   // Full text over every note and every doc page of every profile, one row per
   // section, in the palette's row shape: { kind: "note"|"docPage", label, sub,
   // body, profileId, noteId|pageId, line, color }. Every word of `query` must
@@ -2675,14 +2690,16 @@ class AppController : public QObject {
   // The third time for an action, shortcutHintRequested fires — once, never
   // again for that action. Off with Settings → Shortcuts "Suggest shortcuts".
   Q_INVOKABLE void noteMouseAction(const QString& shortcutId);
-  // Interface scale one step up (> 0), down (< 0) or back to 100 % (0) along
-  // `steps` (Theme.scaleSteps), written to settings.appearance.uiScale like
-  // Settings → Appearance → Scale does. Returns the new scale.
-  Q_INVOKABLE double stepUiScale(int direction, const QVariantList& steps);
-  // The step of `steps` the system's text size asks for (APP-183): what
-  // Theme.scale is while settings.appearance.uiScale is unset. 1.0 under
-  // tests unless HEAP_TEXT_SCALE says otherwise.
-  Q_INVOKABLE double systemUiScale(const QVariantList& steps) const;
+  // Zoom keys, the scale picker and the automatic layout share these steps.
+  Q_PROPERTY(QList<double> uiScaleSteps READ uiScaleSteps CONSTANT)
+  Q_PROPERTY(double systemUiScale READ systemUiScale NOTIFY systemUiScaleChanged)
+  Q_PROPERTY(double defaultUiScale READ defaultUiScale NOTIFY systemUiScaleChanged)
+  QList<double> uiScaleSteps() const;
+  double systemUiScale();
+  double defaultUiScale();
+  Q_SIGNAL void systemUiScaleChanged();
+  // Positive or negative steps change the saved scale, zero restores automatic scaling.
+  Q_INVOKABLE double stepUiScale(int direction);
   // How much the system already scales the primary screen (1 at 100 %,
   // 1.25 at 125 %): the default interface scale is not stacked on top.
   Q_INVOKABLE double systemPixelRatio() const;
@@ -2690,10 +2707,6 @@ class AppController : public QObject {
   // 125 % on a desktop monitor with small pixels (27" 2560×1440), 110 % on
   // another unscaled screen, 100 % where the system scales.
   Q_INVOKABLE double screenUiScale() const;
-  // The scale the app is drawn at while the user has not picked one — what
-  // Theme.scale shows and what the zoom keys step from (SHELL-3): the
-  // screen's (screenUiScale), or the system's text size when that is larger.
-  Q_INVOKABLE double defaultUiScale(const QVariantList& steps) const;
   // Paints a window's own title bar dark or light to match the theme; the
   // OS otherwise follows its own app mode (a white bar over a dark heap).
   Q_INVOKABLE void setWindowFrameDark(QObject* window, bool dark) const;
@@ -2968,6 +2981,8 @@ class AppController : public QObject {
   // ago, url}] waiting on me, threads set aside left out), who, since, ago,
   // openUrl, ci (ciOf state), ciFailed (job names), ciAgo, taskId}].
   Q_INVOKABLE QVariantList mrWaitRows() const;
+  // Closed sidebar: {liveCount, hasAny}. Today's history still opens with a zero badge.
+  Q_INVOKABLE QVariantMap mrWaitSummary() const;
   Q_INVOKABLE bool selectWaitReview(const QString& taskId, const QString& profile, const QString& scope, const QString& url);
   // The task's request: {count (threads waiting on me), ago} for the card.
   Q_INVOKABLE QVariantMap mrThreadsBrief(const QString& taskId) const;
@@ -3611,7 +3626,7 @@ class AppController : public QObject {
   // system allow it.
   void playSound_(int cue, const QDateTime& at = QDateTime());
   // The meeting chimes due at `now` (APP-178): one melody per tick at most.
-  void meetingChimesAt(const QDateTime& now);
+  void meetingChimesAt(const QDateTime& now, const QVector<CalEvent>& occurrences, const QList<int>& chimeMinutes);
   QVector<CalEvent> reminderOccurrences(const QDate& day) const;
   // Providers whose next tasksFetched answers a quiet follow-up pull.
   QSet<QString> m_settlePulls;
@@ -3708,7 +3723,7 @@ class AppController : public QObject {
   // The profile's language while HEAP_LANG=pseudo shows English (APP-189).
   QString m_languageUnderPseudo;
   // heap::platform::systemTextScale(), read on first use (APP-183).
-  mutable double m_systemTextScale = 0;
+  double m_systemTextScale = 0;
   // settingsMap()'s parse cache, keyed on the string above so that no writer
   // of it has to remember to invalidate anything.
   mutable QString m_settingsCacheSource;
@@ -3875,10 +3890,10 @@ class AppController : public QObject {
   bool reminderSent(const QString& key) const;
   QSet<QString> sentReminderKeys() const;
   void markReminderSent(const QString& key, const QDateTime& at);
-  // While > 0, markReminderSent() leaves the file to the end of the batch:
-  // the minute tick used to rewrite reminders.json once per reminder.
+  // Only the outermost tick writes reminders.json. The last delivery time
+  // identifies which three-day window was pruned in this pending batch.
   int m_reminderBatchDepth = 0;
-  bool m_reminderSavePending = false;
+  std::optional<QDateTime> m_pendingReminderClock;
   void holdNotification(const HeldNotification& n);
   void flushHeldNotifications(const QDateTime& now);
   // settings.calendar.workDays, Monday to Friday by default.
@@ -4855,6 +4870,8 @@ class AppController : public QObject {
   // Whether `mr` waits on me: false when it cannot be judged (closed, who I
   // am unknown, its threads not read); `out` gets the verdict then.
   bool judgeWaitMr(const ThreadMr& mr, heap::git::MrWaits* out) const;
+  int collectMrWaits(QVariantList* rows) const;
+  bool collectGoneWaits(QVariantList* rows) const;
   QString taskIdForMrUrl(const QString& url) const;
   QString mrUrlForTask(const QString& taskId) const;
   // Repos whose branch the watcher has reported since launch (the first

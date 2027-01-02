@@ -3,137 +3,181 @@
 #include "markdown/MdOutline.h"
 #include "search/FullTextIndex.h"
 
-#include <QSet>
 #include <QStringList>
 #include <QVariantMap>
 
+#include <algorithm>
+#include <utility>
+
 namespace heap::search {
 
-static QString folded(const QString& text) {
-  return text.toLower().replace(QChar(0x0451), QChar(0x0435));
+static QString folded(QString text) {
+  auto lower = std::move(text).toLower();
+  lower.replace(QChar(0x0451), QChar(0x0435));
+  return lower;
 }
 
-FullTextIndex::CachedDoc FullTextIndex::buildDoc(
-    const QString& kind, const QString& idKey, const QString& title, const QString& folder, const QString& where, const QString& body) {
-  CachedDoc doc;
-  doc.title = title;
-  doc.folder = folder;
-  doc.rawBody = body;
-  doc.whereSub = where;
-  doc.kind = kind;
-  doc.idKey = idKey;
+QString FullTextIndex::Section::bodyText(qsizetype offset, qsizetype length) const {
+  if(offset < 0 || offset >= sourceLength) {
+    return {};
+  }
+  const auto available = sourceLength - offset;
+  return source.mid(sourceStart + offset, length < 0 ? available : qMin(length, available));
+}
 
-  const QString titlePrefix = title + QStringLiteral(" · ");
-  bool any = false;
-  for(const heap::md::MdSection& section : heap::md::searchSections(body)) {
-    if(section.body.trimmed().isEmpty() && section.title.trimmed().isEmpty()) {
+void FullTextIndex::buildSections(CachedDoc& doc) {
+  // Drop the previous folded text before allocating the new Markdown tree.
+  doc.sections = {};
+  auto sections = heap::md::searchSections(doc.rawBody);
+  doc.sections.reserve(sections.size());
+  const QString titlePrefix = doc.title + QStringLiteral(" · ");
+  qsizetype next = 0;
+  for(auto& section : sections) {
+    if(QStringView(section.body).trimmed().isEmpty() && QStringView(section.title).trimmed().isEmpty()) {
       continue;
     }
     QString sec = section.title;
     if(sec.startsWith(titlePrefix, Qt::CaseInsensitive)) {
       sec = sec.mid(titlePrefix.size());
     }
-    const bool isTitle = sec.isEmpty() || sec.compare(title, Qt::CaseInsensitive) == 0;
-    const QString label = isTitle ? title : QStringLiteral("%1 › %2").arg(title, sec);
+    const bool isTitle = sec.isEmpty() || sec.compare(doc.title, Qt::CaseInsensitive) == 0;
+    const QString label = isTitle ? doc.title : QStringLiteral("%1 › %2").arg(doc.title, sec);
     const auto head = folded(label) + QLatin1Char(' ');
-    doc.sections.append(Section{
+
+    // Search sections follow the original source in order, without the
+    // last line terminator. Keep a slice only when the text matches exactly
+    // (e.g. invalid UTF-16 may have changed on the Markdown UTF-8 round trip).
+    const auto size = section.body.size();
+    const auto at = QStringView(doc.rawBody).mid(next, size) == section.body ? next : doc.rawBody.indexOf(section.body, next);
+    if(at >= 0) {
+      next = at + size;
+      if(next < doc.rawBody.size() && doc.rawBody.at(next) == QLatin1Char('\r')) {
+        ++next;
+      }
+      if(next < doc.rawBody.size() && doc.rawBody.at(next) == QLatin1Char('\n')) {
+        ++next;
+      }
+    }
+    Section indexed{
         .label = label,
-        .body = section.body,
-        .lowerHaystack = head + folded(section.body),
+        .source = at >= 0 ? doc.rawBody : section.body,
+        .sourceStart = at >= 0 ? at : 0,
+        .sourceLength = size,
         .bodyStart = head.size(),
         .line = section.line,
         .bodyLine = section.bodyLine,
-    });
-    any = true;
+    };
+    indexed.lowerHaystack.reserve(head.size() + size);
+    indexed.lowerHaystack.append(head).append(folded(std::move(section.body)));
+    doc.sections.append(std::move(indexed));
   }
-  if(!any) {
-    doc.sections.append(Section{
-        .label = title,
-        .body = QString(),
-        .lowerHaystack = folded(title),
-        .bodyStart = folded(title).size(),
-        .line = 0,
-    });
+  if(doc.sections.isEmpty()) {
+    const auto title = folded(doc.title);
+    doc.sections.append(Section{.label = doc.title, .lowerHaystack = title, .bodyStart = title.size()});
   }
-  return doc;
 }
 
-void FullTextIndex::syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const {
-  QHash<QString, CachedDoc>& noteMap = m_notesByProfile[p.id];
-  QVector<QString>& noteOrder = m_noteOrder[p.id];
-  noteOrder.clear();
-  noteOrder.reserve(p.notes.size());
-
-  QSet<QString> seenNotes;
-  seenNotes.reserve(p.notes.size());
-  for(const Note& n : p.notes) {
-    seenNotes.insert(n.id);
-    noteOrder.append(n.id);
-    const QString where = n.folder.isEmpty() ? QStringLiteral("%1 · %2").arg(p.name, notesLabel)
-                                             : QStringLiteral("%1 · %2 / %3").arg(p.name, notesLabel, n.folder);
-    auto it = noteMap.find(n.id);
-    if(it != noteMap.end() && it->rawBody == n.body && it->title == n.title && it->folder == n.folder && it->whereSub == where) {
-      continue;
+FullTextIndex::CachedProfile& FullTextIndex::syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const {
+  auto& cache = m_profiles[p.id];
+  // Most queries see the same order. Only allocate an ID lookup if an
+  // insertion, removal or move actually displaced a cached document.
+  const auto realign = [](QVector<CachedDoc>& docs, const auto& rows, qsizetype from) {
+    QHash<QString, qsizetype> positions;
+    positions.reserve(docs.size() - from);
+    for(qsizetype i = from; i < docs.size(); ++i) {
+      positions.insert(docs.at(i).id, i);
     }
-    noteMap.insert(n.id, buildDoc(QStringLiteral("note"), QStringLiteral("noteId"), n.title, n.folder, where, n.body));
-  }
-  if(noteMap.size() != seenNotes.size()) {
-    for(auto it = noteMap.begin(); it != noteMap.end();) {
-      if(!seenNotes.contains(it.key())) {
-        it = noteMap.erase(it);
+    QVector<CachedDoc> ordered;
+    ordered.reserve(rows.size());
+    for(qsizetype i = 0; i < rows.size(); ++i) {
+      const auto& id = rows.at(i).id;
+      const auto old = i < from ? i : positions.value(id, -1);
+      if(old >= 0) {
+        ordered.append(std::move(docs[old]));
       } else {
-        ++it;
+        ordered.append(CachedDoc{});
+      }
+      ordered.last().id = id;
+    }
+    docs.swap(ordered);
+  };
+  const auto sync = [&](QVector<CachedDoc>& docs,
+                        const auto& rows,
+                        QString& prefix,
+                        const QString& label,
+                        const QString& kind,
+                        const QString& idKey,
+                        auto folderOf) {
+    const auto current = QStringLiteral("%1 · %2").arg(p.name, label);
+    const bool renamed = current != prefix;
+    if(renamed) {
+      prefix = current;
+    }
+    for(qsizetype i = 0; i < rows.size(); ++i) {
+      const auto& row = rows.at(i);
+      if(i == docs.size()) {
+        if(i == docs.capacity()) {
+          docs.reserve(rows.size());
+        }
+        docs.append(CachedDoc{});
+        docs.last().id = row.id;
+      } else if(docs.at(i).id != row.id) {
+        realign(docs, rows, i);
+      }
+      auto& doc = docs[i];
+      const auto& folder = folderOf(row);
+      if(renamed || doc.whereSub.isEmpty() || doc.folder != folder) {
+        doc.folder = folder;
+        doc.whereSub = folder.isEmpty() ? prefix : prefix + QStringLiteral(" / ") + folder;
+      }
+      if(doc.sections.isEmpty() || doc.rawBody != row.body || doc.title != row.title) {
+        doc.title = row.title;
+        doc.rawBody = row.body;
+        doc.kind = kind;
+        doc.idKey = idKey;
+        buildSections(doc);
       }
     }
-  }
-
-  QHash<QString, CachedDoc>& docMap = m_docsByProfile[p.id];
-  QVector<QString>& docOrder = m_docOrder[p.id];
-  docOrder.clear();
-  docOrder.reserve(p.docPages.size());
-
-  QSet<QString> seenDocs;
-  seenDocs.reserve(p.docPages.size());
-  const QString docWhere = QStringLiteral("%1 · %2").arg(p.name, docsLabel);
-  for(const DocPage& d : p.docPages) {
-    seenDocs.insert(d.id);
-    docOrder.append(d.id);
-    auto it = docMap.find(d.id);
-    if(it != docMap.end() && it->rawBody == d.body && it->title == d.title && it->whereSub == docWhere) {
-      continue;
-    }
-    docMap.insert(d.id, buildDoc(QStringLiteral("docPage"), QStringLiteral("pageId"), d.title, QString(), docWhere, d.body));
-  }
-  if(docMap.size() != seenDocs.size()) {
-    for(auto it = docMap.begin(); it != docMap.end();) {
-      if(!seenDocs.contains(it.key())) {
-        it = docMap.erase(it);
-      } else {
-        ++it;
+    if(docs.size() > rows.size()) {
+      docs.resize(rows.size());
+      if(docs.size() < docs.capacity() / 2) {
+        docs.squeeze();
       }
     }
-  }
+  };
+  sync(cache.notes,
+       p.notes,
+       cache.notesPrefix,
+       notesLabel,
+       QStringLiteral("note"),
+       QStringLiteral("noteId"),
+       [](const Note& note) -> const QString& {
+         return note.folder;
+       });
+  sync(cache.pages, p.docPages, cache.docsPrefix, docsLabel, QStringLiteral("docPage"), QStringLiteral("pageId"), [](const DocPage&) {
+    return QString();
+  });
+  return cache;
 }
 
 // The same catalogue keys drive the list and the palette. Keep complete source
 // text in the native cache. QML receives a short context around a body hit.
-void FullTextIndex::syncCatalog(const Profile& p) const {
-  auto& cache = m_catalogByProfile[p.id];
-  if(cache.state == p.docsState && cache.profileName == p.name) {
+void FullTextIndex::syncCatalog(const Profile& p, CachedProfile& cache) {
+  if(cache.catalogState == p.docsState && cache.catalogProfileName == p.name) {
     return;
   }
-  cache = {};
-  cache.state = p.docsState;
-  cache.profileName = p.name;
+  cache.catalog = {};
+  cache.catalogState = p.docsState;
+  cache.catalogProfileName = p.name;
   const auto entries = DocsCatalog::entries(p.docsState);
-  cache.order.reserve(entries.size());
+  cache.catalog.reserve(entries.size());
   for(const auto& entry : entries) {
     const auto row = entry.toMap();
     const auto field = [&](const char* name) {
       return row.value(QLatin1String(name)).toString();
     };
-    const auto key = field("catalogKey");
     CachedDoc doc;
+    doc.id = field("catalogKey");
     doc.kind = field("kind");
     doc.idKey = QStringLiteral("catalogKey");
     QString extra;
@@ -166,41 +210,42 @@ void FullTextIndex::syncCatalog(const Profile& p) const {
     }
     doc.whereSub = extra.isEmpty() ? p.name : p.name + QStringLiteral(" · ") + extra;
     const auto head = folded(doc.title + QLatin1Char(' ') + extra) + QLatin1Char(' ');
-    doc.sections.append(
-        Section{.label = doc.title, .body = body, .lowerHaystack = head + folded(body), .bodyStart = head.size(), .bodyLine = -1});
-    cache.order.append(key);
-    cache.documents.insert(key, doc);
+    doc.sections.append(Section{.label = doc.title,
+                                .source = body,
+                                .lowerHaystack = head + folded(body),
+                                .sourceLength = body.size(),
+                                .bodyStart = head.size(),
+                                .bodyLine = -1});
+    cache.catalog.append(std::move(doc));
   }
 }
 
-QVariantList FullTextIndex::entriesForProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const {
-  syncProfile(p, notesLabel, docsLabel);
+QVariantList FullTextIndex::entriesForProfile(const Profile& p,
+                                              const QString& notesLabel,
+                                              const QString& docsLabel,
+                                              qsizetype previewLimit) const {
+  auto& cache = syncProfile(p, notesLabel, docsLabel);
+  syncCatalog(p, cache);
   QVariantList out;
-  const auto appendDocMap = [&](const QHash<QString, CachedDoc>& map, const QVector<QString>& order) {
-    for(const QString& id : order) {
-      const auto it = map.constFind(id);
-      if(it == map.constEnd()) {
-        continue;
-      }
-      const CachedDoc& doc = it.value();
+  out.reserve(cache.notes.size() + cache.pages.size() + cache.catalog.size());
+  const auto appendDocuments = [&](const QVector<CachedDoc>& documents) {
+    for(const auto& doc : documents) {
       for(const Section& s : doc.sections) {
         QVariantMap m;
         m.insert(QStringLiteral("kind"), doc.kind);
         m.insert(QStringLiteral("label"), s.label);
         m.insert(QStringLiteral("sub"), doc.whereSub);
-        m.insert(QStringLiteral("body"), s.body);
+        m.insert(QStringLiteral("body"), s.bodyText(0, previewLimit));
         m.insert(QStringLiteral("profileId"), p.id);
-        m.insert(doc.idKey, id);
+        m.insert(doc.idKey, doc.id);
         m.insert(QStringLiteral("line"), s.line);
         out.append(std::move(m));
       }
     }
   };
-  appendDocMap(m_notesByProfile.value(p.id), m_noteOrder.value(p.id));
-  appendDocMap(m_docsByProfile.value(p.id), m_docOrder.value(p.id));
-  syncCatalog(p);
-  const auto& catalog = m_catalogByProfile[p.id];
-  appendDocMap(catalog.documents, catalog.order);
+  appendDocuments(cache.notes);
+  appendDocuments(cache.pages);
+  appendDocuments(cache.catalog);
   return out;
 }
 
@@ -247,6 +292,13 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
   if(total) {
     *total = 0;
   }
+  // Imports and restores can replace the profile set without individually
+  // deleting each profile. Never retain their documents after a new snapshot.
+  m_profiles.removeIf([&](QHash<QString, CachedProfile>::iterator it) {
+    return std::none_of(profiles.cbegin(), profiles.cend(), [&](const Profile& p) {
+      return p.id == it.key();
+    });
+  });
   const QStringList terms = folded(query.simplified()).split(QLatin1Char(' '), Qt::SkipEmptyParts);
   QVariantList out;
   if(terms.isEmpty()) {
@@ -255,19 +307,18 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
 
   const bool within = scope && !scope->id.isEmpty();
   const bool grouped = scope && !within;
-  for(const Profile& p : profiles) {
+  const auto first = scope && scope->firstProfile > 0 && scope->firstProfile < profiles.size() ? scope->firstProfile : 0;
+  for(qsizetype pos = 0; pos < profiles.size(); ++pos) {
+    // Visit the active profile first without detaching the profile vector.
+    const auto remaining = pos <= first ? pos - 1 : pos;
+    const auto& p = profiles.at(pos == 0 ? first : remaining);
     if(within && p.id != scope->profileId) {
       continue;
     }
-    syncProfile(p, notesLabel, docsLabel);
-    const auto scanMap = [&](const QHash<QString, CachedDoc>& map, const QVector<QString>& order) -> bool {
-      for(const QString& id : order) {
-        const auto it = map.constFind(id);
-        if(it == map.constEnd()) {
-          continue;
-        }
-        const CachedDoc& doc = it.value();
-        if(within && (doc.kind != scope->kind || id != scope->id)) {
+    auto& cache = syncProfile(p, notesLabel, docsLabel);
+    const auto scan = [&](const QVector<CachedDoc>& documents) -> bool {
+      for(const auto& doc : documents) {
+        if(within && (doc.kind != scope->kind || doc.id != scope->id)) {
           continue;
         }
         int sections = 0;
@@ -305,12 +356,12 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
           // Headings are ranked separately by the palette. Supply just the
           // matching text and enough context for the highlighted fragment.
           m.insert(QStringLiteral("body"),
-                   paletteSnapshot ? s.body.mid(qMax<qsizetype>(0, hit.start - s.bodyStart - 40), hit.length + 80) : s.body);
+                   paletteSnapshot ? s.bodyText(qMax<qsizetype>(0, hit.start - s.bodyStart - 40), hit.length + 80) : s.bodyText());
           if(paletteSnapshot) {
             m.insert(QStringLiteral("matchText"), s.lowerHaystack.mid(hit.start, hit.length));
           }
           m.insert(QStringLiteral("profileId"), p.id);
-          m.insert(doc.idKey, id);
+          m.insert(doc.idKey, doc.id);
           m.insert(QStringLiteral("line"), s.line);
           // Keep the heading line as a stable key. The location requested by
           // Enter is the first matching source line within that section.
@@ -342,17 +393,13 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
       }
       return false;
     };
-    if(scanMap(m_notesByProfile.value(p.id), m_noteOrder.value(p.id))) {
-      return out;
-    }
-    if(scanMap(m_docsByProfile.value(p.id), m_docOrder.value(p.id))) {
+    if(scan(cache.notes) || scan(cache.pages)) {
       return out;
     }
     // Other callers search Markdown documents only.
     if(paletteSnapshot) {
-      syncCatalog(p);
-      const auto& catalog = m_catalogByProfile[p.id];
-      if(scanMap(catalog.documents, catalog.order)) {
+      syncCatalog(p, cache);
+      if(scan(cache.catalog)) {
         return out;
       }
     }
@@ -360,12 +407,12 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
   return out;
 }
 
+void FullTextIndex::removeProfile(const QString& id) const {
+  m_profiles.remove(id);
+}
+
 void FullTextIndex::clear() const {
-  m_catalogByProfile.clear();
-  m_notesByProfile.clear();
-  m_docsByProfile.clear();
-  m_noteOrder.clear();
-  m_docOrder.clear();
+  m_profiles.clear();
 }
 
 }  // namespace heap::search

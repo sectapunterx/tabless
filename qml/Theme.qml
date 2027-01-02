@@ -421,7 +421,7 @@ QtObject {
     // heights follow it live; hairlines, radii and icon cells stay put.
     // Until the user picks one, the system's text size picks it (APP-183):
     // Windows "Make text bigger" at 150 % starts heap at 150 %.
-    readonly property var scaleSteps: [0.9, 1, 1.1, 1.25, 1.5]
+    readonly property var scaleSteps: Array.from(AppController.uiScaleSteps)
     // Unset: what the screen's size asks for (APP-314) — 125 % on a desktop
     // monitor with small pixels (27" 2560×1440 at 100 %, where 110 % still
     // tired the eyes), 110 % on other unscaled screens, 100 % where the
@@ -430,12 +430,12 @@ QtObject {
     readonly property real systemPixelRatio: AppController.systemPixelRatio()
     readonly property real defaultScale: AppController.screenUiScale()
     // A function, not a property: the system is asked only when needed.
-    function systemScale() { return AppController.systemUiScale(scaleSteps); }
+    function systemScale() { return AppController.systemUiScale; }
     readonly property real scale: {
         const raw = _appearance.uiScale;
         const v = Number(raw);
         // One rule with the zoom keys (SHELL-3): AppController.defaultUiScale.
-        if (raw === undefined || raw === null) return AppController.defaultUiScale(scaleSteps);
+        if (raw === undefined || raw === null) return AppController.defaultUiScale;
         return isFinite(v) && v >= 0.9 && v <= 1.5 ? v : 1;
     }
     function px(n) { return Math.round(n * scale); }
@@ -684,7 +684,7 @@ QtObject {
     // motion" on: a dialog grows in from just under its size, a side panel
     // slides the last stretch in from the edge it lives on.
     readonly property real dialogScaleFrom: 1 - 0.06 * motion
-    readonly property int  panelShift: Math.round(2 * sp3xl * motion)
+    readonly property int  panelShift: Math.round(spLg * motion)
     // The one big move (APP-176): a task marked done folds into a bar where
     // its card stood, then lays itself on the stack over the Done column,
     // like a bar in the heap mark. One curve (easeEnter) for both halves;

@@ -28,6 +28,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
 
@@ -366,29 +367,46 @@ void insertBySince(QVariantList& rows, const QVariantMap& row) {
 }  // namespace
 
 QVariantList AppController::mrWaitRows() const {
+  QVariantList rows;
+  collectMrWaits(&rows);
+  return rows;
+}
+
+QVariantMap AppController::mrWaitSummary() const {
+  const int count = collectMrWaits(nullptr);
+  // Fading rows are already in today's history. They keep the section
+  // accessible but no longer contribute to the badge.
+  return {{QStringLiteral("liveCount"), count}, {QStringLiteral("hasAny"), count > 0 || collectGoneWaits(nullptr)}};
+}
+
+int AppController::collectMrWaits(QVariantList* rows) const {
   if(!mrThreadsOn()) {
-    return {};
+    return 0;
   }
   const bool ru = m_language == QStringLiteral("ru");
   const QDateTime now = waitsNow();
+  int count = 0;
   QList<Judged> judged;
+  QSet<QString> listed;
   for(const ThreadMr& mr : std::as_const(m_threadMrs)) {
     heap::git::MrWaits w;
-    if(judgeWaitMr(mr, &w) && w.waitsOnMe()) {
-      judged.append({mr.url, w});
+    if(!judgeWaitMr(mr, &w) || !w.waitsOnMe()) {
+      continue;
+    }
+    // A snoozed request must not come back as a held or returned row.
+    listed.insert(mr.url);
+    if(mrWaitSnoozed(mr.url)) {
+      continue;
+    }
+    ++count;
+    if(rows) {
+      judged.append({mr.url, std::move(w)});
     }
   }
   std::sort(judged.begin(), judged.end(), [](const Judged& a, const Judged& b) {
     return heap::git::waitsLonger(a.waits, a.url, b.waits, b.url);
   });
-  QVariantList rows;
-  QSet<QString> listed;
   for(const Judged& j : std::as_const(judged)) {
-    listed.insert(j.url);
-    // Put off until tomorrow: not on the list till then.
-    if(mrWaitSnoozed(j.url)) {
-      continue;
-    }
     const ThreadMr mr = m_threadMrs.value(j.url);
     const QString pid = j.waits.who.isEmpty() ? QString() : personIdForHandle(j.waits.who);
     const int prow = pid.isEmpty() ? -1 : m_people.indexOfId(pid);
@@ -435,7 +453,7 @@ QVariantList AppController::mrWaitRows() const {
                                  {QStringLiteral("ago"), heap::people::agoShort(item.verdict.since, now, ru)},
                                  {QStringLiteral("url"), item.verdict.url.isEmpty() ? mr.url : item.verdict.url}});
     }
-    rows.append(
+    rows->append(
         QVariantMap{{QStringLiteral("url"), mr.url},
                     {QStringLiteral("profileId"), mr.profileId},
                     {QStringLiteral("scope"), mr.scope},
@@ -468,13 +486,16 @@ QVariantList AppController::mrWaitRows() const {
        mrWaitSnoozed(it.key())) {
       continue;
     }
-    QVariantMap row = snapshotRow(it.value(), now, ru);
-    row.insert(QStringLiteral("held"), true);
+    ++count;
     listed.insert(it.key());
-    insertBySince(rows, row);
+    if(rows) {
+      QVariantMap row = snapshotRow(it.value(), now, ru);
+      row.insert(QStringLiteral("held"), true);
+      insertBySince(*rows, row);
+    }
   }
   // Just went: struck through for a moment; and what was brought back today.
-  if(m_waitsDay.date == now.date()) {
+  if(m_waitsDay.date == now.date() && (rows || !m_waitsDay.back.isEmpty())) {
     for(const heap::waits::Gone& g : m_waitsDay.gone) {
       if(listed.contains(g.row.url) || !waitInScope(g.row)) {
         continue;
@@ -483,14 +504,19 @@ QVariantList AppController::mrWaitRows() const {
       if((!back && !heap::waits::leaving(g, now)) || (back && mrWaitSnoozed(g.row.url))) {
         continue;
       }
-      QVariantMap row = snapshotRow(g.row, now, ru);
-      row.insert(back ? QStringLiteral("returned") : QStringLiteral("leaving"), true);
-      row.insert(QStringLiteral("why"), g.why);
+      if(back) {
+        ++count;
+      }
       listed.insert(g.row.url);
-      insertBySince(rows, row);
+      if(rows) {
+        QVariantMap row = snapshotRow(g.row, now, ru);
+        row.insert(back ? QStringLiteral("returned") : QStringLiteral("leaving"), true);
+        row.insert(QStringLiteral("why"), g.why);
+        insertBySince(*rows, row);
+      }
     }
   }
-  return rows;
+  return count;
 }
 
 QDateTime AppController::waitsNow() const {
@@ -606,24 +632,31 @@ void AppController::reconcileWaits(bool logGone) {
 }
 
 QVariantList AppController::mrWaitsGoneToday() const {
-  const QDateTime now = waitsNow();
   QVariantList out;
-  if(m_waitsDay.date != now.date()) {
-    return out;
+  collectGoneWaits(&out);
+  return out;
+}
+
+bool AppController::collectGoneWaits(QVariantList* rows) const {
+  if(m_waitsDay.date != waitsNow().date()) {
+    return false;
   }
   for(const heap::waits::Gone& g : m_waitsDay.gone) {
     if(m_waitsDay.back.contains(g.row.url) || !waitInScope(g.row)) {
       continue;
     }
-    out.append(QVariantMap{{QStringLiteral("url"), g.row.url},
-                           {QStringLiteral("title"), g.row.title},
-                           {QStringLiteral("ref"), g.row.ref},
-                           {QStringLiteral("why"), g.why},
-                           {QStringLiteral("at"), g.at},
-                           {QStringLiteral("taskId"), g.row.taskId},
-                           {QStringLiteral("flavor"), g.row.flavor}});
+    if(!rows) {
+      return true;
+    }
+    rows->append(QVariantMap{{QStringLiteral("url"), g.row.url},
+                             {QStringLiteral("title"), g.row.title},
+                             {QStringLiteral("ref"), g.row.ref},
+                             {QStringLiteral("why"), g.why},
+                             {QStringLiteral("at"), g.at},
+                             {QStringLiteral("taskId"), g.row.taskId},
+                             {QStringLiteral("flavor"), g.row.flavor}});
   }
-  return out;
+  return rows && !rows->isEmpty();
 }
 
 QDateTime AppController::mrWaitsSyncedAt() const {

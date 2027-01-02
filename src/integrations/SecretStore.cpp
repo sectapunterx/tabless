@@ -543,7 +543,7 @@ QString SecretStore::unprotectFromFile(const QString& stored) {
     LocalFree(out.pbData);
     return plain;
   }
-  qWarning() << "CryptUnprotectData failed; the stored secret is unreadable here";
+  qWarning("secrets.read-failed");
 #endif
   return {};
 }

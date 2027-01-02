@@ -229,7 +229,7 @@ Popup {
         if (!root._localTask(taskId)) return;
         const oldIndex = root._selectedIdx;
         AppController.toggleDone([taskId]);
-        root._entries = AppController.commandPaletteEntries().concat(root._commands());
+        root._loadEntries();
         root._rebuild();
         // A status change can reorder results or remove this task from the filter.
         // Never select the next bulk action after completing the only match.
@@ -518,6 +518,7 @@ Popup {
     }
     function _recents() {
         const keys = _recentKeys();
+        if (!keys.length) return [];
         const byKey = {};
         for (let i = 0; i < _entries.length; i++) {
             const k = _key(_entries[i]);
@@ -531,8 +532,16 @@ Popup {
         return out;
     }
 
+    function _loadEntries() {
+        // Typed queries search the active model in commandLine(). Only a
+        // recent task needs an extra row for the empty palette.
+        const prefix = "task:" + AppController.activeProfileId + "#";
+        const recent = root._recentKeys().filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length));
+        root._entries = AppController.commandPaletteEntries(recent).concat(root._commands());
+    }
+
     function _refresh() {
-        _entries = AppController.commandPaletteEntries().concat(_commands());
+        root._loadEntries();
         _matches = _filterAndScore("");
         _selectedIdx = 0;
     }
@@ -587,8 +596,10 @@ Popup {
         const out = [];
         const firstWord = trimmed.split(/\s+/)[0];
         const ql = trimmed.toLowerCase();
-        const name = Match.fold(trimmed).replace(/\s+/g, " ");
-        const foldedTerms = trimmed.length >= 2 ? Match.fold(trimmed).split(/\s+/).filter(w => w.length > 0) : [];
+        const prepared = Match.prepareQuery(trimmed);
+        const name = prepared.lower.replace(/\s+/g, " ");
+        const foldedTerms = !commandsOnly && !bodyNotesOnly && trimmed.length >= 2
+                ? prepared.lower.split(/\s+/).filter(w => w.length > 0) : [];
         const noteHits = new Map();
         if (!commandsOnly && !bodyNotesOnly && foldedTerms.length > 0) {
             for (const hit of AppController.searchFullText(trimmed, 0, true))
@@ -598,12 +609,12 @@ Popup {
             const e = _entries[i];
             if (commandsOnly && e.kind !== "command" && e.kind !== "setting") continue;
             if (skipActiveTasks && e.kind === "task" && e.profileId === activeProf) continue;
-            if (e._headText === undefined) e._headText = e.label + " " + (e.sub || "");
-            let score = _fuzzyScore(trimmed, e._headText);
+            if (e._headText === undefined) e._headText = Match.prepareLabel(e.label + " " + (e.sub || ""));
+            let score = _fuzzyScore(prepared, e._headText);
             if (e._names) score = Math.max(score, root._aliasRank(name, e) || -1);
-            if (e.viewName && Match.fold(e.viewName) === Match.fold(trimmed)) score = 10000;
+            if (e.viewName && Match.fold(e.viewName) === prepared.lower) score = 10000;
             // A command's other names: whole words only, no typo tolerance.
-            if (e.keywords && Match.bodyHit(trimmed, e.keywords)) score = Math.max(score, 60);
+            if (e.keywords && Match.bodyHit(prepared, e.keywords)) score = Math.max(score, 60);
             // The words themselves in the label beat a scattered subsequence:
             // "windows" should rank "Release › Windows" above "Release".
             if (ql.length >= 2 && score >= 0) {
@@ -641,10 +652,10 @@ Popup {
         }
         if (trimmed.length >= 3 && trimmed.length <= 100) {
             if (!root._settingIndex)
-                root._settingIndex = SettingsIdx.build(I18n, I18n.lang,
+                root._settingIndex = SettingsIdx.destinationIndex(SettingsIdx.build(I18n, I18n.lang,
                     SettingsIdx.visibleProviders(AppController.integrationCatalog(), false), [],
-                    SettingsIdx.statusProviders(AppController.appSettings.integrations), AppController.trayAvailable());
-            for (const hit of SettingsIdx.destinations(root._settingIndex, trimmed)) {
+                    SettingsIdx.statusProviders(AppController.appSettings.integrations), AppController.trayAvailable()));
+            for (const hit of SettingsIdx.indexedDestinations(root._settingIndex, trimmed)) {
                 const item = hit.item;
                 out.push({entry: {kind: "setting", commandId: "setting:" + item.id, _exact: hit.exact,
                                 settingsItem: item, label: item.addressedTitle || item.title,
@@ -666,7 +677,7 @@ Popup {
         if (!entry || entry.off) return;
         if (entry.kind === "seen") {
             root.close();
-            Qt.callLater(() => root.openMemoryHit(entry.hit));
+            root.openMemoryHit(entry.hit);
             return;
         }
         const kind = entry.kind;
@@ -676,62 +687,62 @@ Popup {
             const line = entry.matchLine === undefined ? entry.line || 0 : entry.matchLine;
             _remember(entry);
             root.close();
-            Qt.callLater(() => root.openDocument(profile, kind, id, line, entry));
+            root.openDocument(profile, kind, id, line, entry);
             return;
         }
         const other = entry.profileId && entry.profileId !== AppController.activeProfileId;
-        if (root.profileRoute && (other || kind === "task")) {
+        const route = root.profileRoute;
+        if (route && (other || kind === "task")) {
             root.close();
-            Qt.callLater(() => root.profileRoute(entry.profileId || AppController.activeProfileId,
-                                                 () => root._runEntry(entry)));
+            route(entry.profileId || AppController.activeProfileId, () => root._runEntry(entry));
             return;
         }
         if (other) AppController.activeProfileId = entry.profileId;
         root._runEntry(entry);
     }
     function _runEntry(entry) {
-        Qt.callLater(function () {
-            if (entry.profileId && AppController.activeProfileId !== entry.profileId) return;
-            root._remember(entry);
-            if (entry.kind === "profile") {
-                // already switched above
-            } else if (entry.commandId === "goto-date") {
-                // The calendar on that day; Today and the calendar views
-                // just move to it.
-                AppController.selectedDate = entry.date;
-                if (["today", "week", "month"].indexOf(AppController.currentView) < 0)
-                    AppController.currentView = "week";
-            } else if (entry.kind === "command" || entry.kind === "setting") {
-                // Closed first: a command often opens a popup of its own.
-                root.close();
-                if (entry.settingsItem) root.settingRequested(entry.settingsItem);
-                else root.commandRequested(entry.commandId);
-                return;
-            } else if (entry.kind === "task") {
-                // The editor opens over any view that shows tasks; only a view
-                // with no tasks on it (notes, docs, settings) gives way to the
-                // board. It used to jump to the board from anywhere.
-                if (root._taskViews.indexOf(AppController.currentView) < 0)
-                    AppController.currentView = "board";
-                root.openTask(entry.taskId);
-            } else if (entry.kind === "person") {
-                root.openPerson(entry.personId);
-            } else if (entry.kind === "event") {
-                root.close();
-                root.openMeeting(entry.eventId);
-                return;
-            } else if (entry.kind === "devutil") {
-                AppController.copyToClipboard(String(entry.value || ""));
-                AppController.showToast(I18n.t("settings.theme.copied"));
-                root.close();
-                return;
-            } else if (entry.kind === "template") {
-                if (root._taskViews.indexOf(AppController.currentView) < 0)
-                    AppController.currentView = "board";
-                AppController.createTaskFromTemplate(entry.templateName);
-            }
+        // Finish the command in this event. A queued shortcut or character
+        // belongs to the destination, even before its first painted frame.
+        if (entry.profileId && AppController.activeProfileId !== entry.profileId) return;
+        root._remember(entry);
+        if (entry.kind === "profile") {
+            // already switched above
+        } else if (entry.commandId === "goto-date") {
+            // The calendar on that day; Today and the calendar views
+            // just move to it.
+            AppController.selectedDate = entry.date;
+            if (["today", "week", "month"].indexOf(AppController.currentView) < 0)
+                AppController.currentView = "week";
+        } else if (entry.kind === "command" || entry.kind === "setting") {
+            // Closed first: a command often opens a popup of its own.
             root.close();
-        });
+            if (entry.settingsItem) root.settingRequested(entry.settingsItem);
+            else root.commandRequested(entry.commandId);
+            return;
+        } else if (entry.kind === "task") {
+            // The editor opens over any view that shows tasks; only a view
+            // with no tasks on it (notes, docs, settings) gives way to the
+            // board. It used to jump to the board from anywhere.
+            if (root._taskViews.indexOf(AppController.currentView) < 0)
+                AppController.currentView = "board";
+            root.openTask(entry.taskId);
+        } else if (entry.kind === "person") {
+            root.openPerson(entry.personId);
+        } else if (entry.kind === "event") {
+            root.close();
+            root.openMeeting(entry.eventId);
+            return;
+        } else if (entry.kind === "devutil") {
+            AppController.copyToClipboard(String(entry.value || ""));
+            AppController.showToast(I18n.t("settings.theme.copied"));
+            root.close();
+            return;
+        } else if (entry.kind === "template") {
+            if (root._taskViews.indexOf(AppController.currentView) < 0)
+                AppController.currentView = "board";
+            AppController.createTaskFromTemplate(entry.templateName);
+        }
+        root.close();
     }
 
     // Badge glyph and the localized kind name, for every kind the palette
@@ -1405,13 +1416,13 @@ Popup {
         if (e.action === "continueWork") {
             const point = e.point;
             root.close();
-            Qt.callLater(() => WorkContext.open(point));
+            WorkContext.open(point);
             return;
         }
         if (e.action === "resumeDraft") {
             const draft = e.draft;
             root.close();
-            Qt.callLater(() => root.resumeDraft(draft));
+            root.resumeDraft(draft);
             return;
         }
         if (e.action === "pageText") { root._pageText(e.offset); return; }
@@ -1469,7 +1480,7 @@ Popup {
             return t && t.id && AppController.statusCategory(t.status) === "done";
         });
         root._hasArchived = root._context.length > 1 && AppController.selectedArchivedCount() > 0;
-        root._entries = AppController.commandPaletteEntries().concat(root._commands());
+        root._loadEntries();
         root._snapshotDrafts();
         root._sync = true;
         root.chips = [];
@@ -1490,6 +1501,8 @@ Popup {
     // something have moved it meanwhile.
     onOpened: root._takeKeyboard()
     onClosed: {
+        root._entries = [];
+        root._statusCatalog = null;
         root._settingIndex = null;
         root._cancelMemory();
         root._drafts = [];
@@ -1653,6 +1666,10 @@ Popup {
                                         }
                                         if (searchField.inputMethodComposing) return;
                                         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+                                        if (enter && event.isAutoRepeat) {
+                                            event.accepted = true;
+                                            return;
+                                        }
                                         if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
                                             const step = event.key === Qt.Key_PageUp ? -1 : 1;
                                             if ((event.modifiers & Qt.ControlModifier) && root.memoryMode)

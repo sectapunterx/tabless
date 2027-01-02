@@ -177,6 +177,51 @@ TEST_F(ForgeTickets, NotConnectedSaysWhereToConnectAndAskOnlyNothing) {
   EXPECT_EQ(r.value(QStringLiteral("flavor")).toString(), QStringLiteral("gitlab"));
 }
 
+TEST_F(ForgeTickets, AnExistingReportFollowsAChangedMrEvenBeforeLogin) {
+  const QString id = QStringLiteral("gitlab-MR7");
+  addMrCard(id);
+  app_->refreshGitForTaskBranch(id);
+  ASSERT_EQ(ownersSoon(id, "reason").value("prNumber").toInt(), 7);
+  // An old report must follow a changed reference even inside the refresh
+  // window and without a login to discover any new reports.
+  auto review = app_->tasks()->items().constFirst();
+  review.externalId = QStringLiteral("!8");
+  review.externalUrl = origin + QStringLiteral("/group/app/-/merge_requests/8");
+  app_->tasks()->upsert(review);
+  app_->retryFeature(QStringLiteral("codeowners"));
+  const auto reports = app_->codeOwnersReports(id);
+  ASSERT_EQ(reports.size(), 1);
+  EXPECT_EQ(reports.constFirst().toMap().value("prUrl").toString(), review.externalUrl);
+}
+
+TEST_F(ForgeTickets, RefreshKeepsTheNewReviewBudgetInBoardOrder) {
+  FakeHttpServer server;
+  routeMr(server, "fin", "opened");
+  connectForge(QStringLiteral("gitlab"), server);
+  const QString id = QStringLiteral("gitlab-MR7");
+  addMrCard(id);
+  app_->refreshGitForTaskBranch(id);
+  ASSERT_TRUE(ownersSoon(id, "found").value("found").toBool());
+  // The same author at an unconnected instance receives a local reason.
+  // Existing reports do not consume one of the twenty discovery slots.
+  auto cards = app_->tasks()->items();
+  const Task first = cards.at(app_->tasks()->indexOfId(id));
+  for(int n = 1; n <= 21; ++n) {
+    Task other = first;
+    other.id = QStringLiteral("other-%1").arg(n);
+    other.externalId = QStringLiteral("!%1").arg(n);
+    other.externalUrl = QStringLiteral("https://other.invalid/group/app/-/merge_requests/%1").arg(n);
+    cards.append(other);
+  }
+  app_->tasks()->reset(cards);
+  app_->retryFeature(QStringLiteral("codeowners"));
+  EXPECT_EQ(app_->codeOwnersOf("other-20").value("reason").toString(), QStringLiteral("noAccess"));
+  EXPECT_TRUE(app_->codeOwnersOf("other-21").isEmpty());
+  app_->retryFeature(QStringLiteral("codeowners"));
+  EXPECT_EQ(app_->codeOwnersOf("other-21").value("reason").toString(), QStringLiteral("noAccess"));
+  EXPECT_TRUE(app_->codeOwnersOf(id).value("found").toBool());
+}
+
 TEST_F(ForgeTickets, TheSettingOffIsTheReason) {
   FakeHttpServer server;
   routeMr(server, "fin", "opened");

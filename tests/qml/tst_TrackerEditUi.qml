@@ -144,6 +144,9 @@ TestCase {
         verify(!shown("task-doc-desc-edit", d), "an edit button with writes off");
         verify(!shown("task-doc-tracker-due", d));
         verify(!shown("task-doc-tracker-assignee", d));
+        byName("task-doc-tracker-due", d).clicked();
+        byName("task-doc-tracker-assignee", d).clicked();
+        verify(!d.trackerDuePicker && !d.assigneePicker);
         verify(!shown("smart-cl-add", d), "+ item with writes off");
         const chip = byName("smart-cl-state-1", d);
         verify(chip.text.indexOf("▾") < 0, "a chip with a caret: " + chip.text);
@@ -310,6 +313,7 @@ TestCase {
         row.forceActiveFocus();
         verify(row.activeFocus);
         verify(caret.visible, "no ▾ on the chip of the row the keyboard is on");
+        verify(!list.statusMenu);
         keyClick(Qt.Key_S);
         const menu = list.statusMenu;
         tryCompare(menu, "opened", true);
@@ -370,7 +374,7 @@ TestCase {
         field.text = "edit of the second item";
         list.items = [list.items[0], list.items[2], list.items[1], list.items[3]];
         tryCompare(list, "editingIndex", -1);
-        verify(!d.trackerConfirmation.visible);
+        verify(!d.trackerConfirmation?.visible);
         compare(callsOf("text").length, 0);
         list.startEdit(1);
         tryCompare(byName("smart-cl-edit-1", d), "text", "edit of the second item");
@@ -391,7 +395,7 @@ TestCase {
         d.openOther(other.id);
         compare(list.adding, false);
         compare(add.text, "");
-        verify(!d.trackerConfirmation.visible);
+        verify(!d.trackerConfirmation?.visible);
         compare(callsOf("add").length, 0);
         d.openOther(id);
         list.startAdd();
@@ -664,7 +668,7 @@ TestCase {
         d.flush();
         compare(callsOf("field").length, 0);
         compare(AppController.taskById(id).title, "edit draft");
-        verify(!d.trackerConfirmation.visible);
+        verify(!d.trackerConfirmation?.visible);
         verify(d.startDescEdit());
         const ed = byName("task-doc-desc-editor-body", d);
         tryVerify(() => ed.editor.activeFocus);
@@ -751,8 +755,10 @@ TestCase {
         const d = mkDoc(id);
         const due = byName("task-doc-tracker-due", d);
         verify(due.visible);
-        const picker = d.trackerDuePicker;
+        verify(!d.trackerDuePicker && !d.assigneePicker);
         due.clicked();
+        const picker = d.trackerDuePicker;
+        verify(picker && !d.assigneePicker);
         tryCompare(picker, "opened", true);
         picker.picked(new Date(2026, 10, 3));
         picker.close();
@@ -760,7 +766,11 @@ TestCase {
         api.trackerEditFinished(id, "due", "ok", "", {});
         compare(callsOf("field")[0].field, "due");
         compare(callsOf("field")[0].value, "2026-11-03");
+        due.clicked();
+        compare(d.trackerDuePicker, picker);
+        tryCompare(picker, "opened", true);
         picker.cleared();
+        picker.close();
         confirm(d, "due", "field", 1);
         api.trackerEditFinished(id, "due", "ok", "", {});
         compare(callsOf("field")[1].value, "");
@@ -783,6 +793,66 @@ TestCase {
         compare(set.length, 1);
         compare(set[0].value.id, "u1");
         compare(set[0].value.name, "Anna");
+        d.destroy();
+    }
+
+    function test_picker_cancellation_revoke_and_navigation_never_propose_an_edit_on_another_card() {
+        const id = ticket("pick-guards");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const due = byName("task-doc-tracker-due", d);
+        const assignee = byName("task-doc-tracker-assignee", d);
+        due.clicked();
+        const calendar = d.trackerDuePicker;
+        tryCompare(calendar, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(calendar, "visible", false);
+        verify(d.opened && !d.trackerConfirmation);
+
+        due.clicked();
+        tryCompare(calendar, "opened", true);
+        api.writeOn = false;
+        tryCompare(calendar, "visible", false);
+        api.writeOn = true;
+        tryCompare(assignee, "visible", true);
+        calendar.picked(new Date(2026, 10, 4));
+        verify(!d.trackerConfirmation);
+
+        assignee.clicked();
+        const picker = d.assigneePicker;
+        tryCompare(picker, "opened", true);
+        const field = findChild(picker, "tracker-assignee-field");
+        tryCompare(field, "activeFocus", true);
+        field.text = "an";
+        keyClick(Qt.Key_Return);
+        compare(callsOf("search").length, 1);
+        const other = AppController.newTaskDraft("todo");
+        other._isNew = true;
+        other.title = "other task";
+        verify(AppController.saveTask(other));
+        d.open(other.id, true);
+        tryCompare(picker, "visible", false);
+        api.trackerAssigneesFound(id, "an", [{id:"u1", name:"Anna"}], "");
+        compare(picker.users.length, 0);
+        tryCompare(byName("task-doc-title", d), "activeFocus", true);
+        d.open(id);
+        picker.picked({id:"u1", name:"Anna"});
+        verify(!d.trackerConfirmation);
+        assignee.clicked();
+        tryCompare(picker, "opened", true);
+        api.can = false;
+        tryCompare(picker, "visible", false);
+        api.can = true;
+        tryCompare(due, "visible", true);
+        due.clicked();
+        tryCompare(calendar, "opened", true);
+        AppController.activeProfileId = tc.homeProfile;
+        tryCompare(d, "opened", false);
+        tryCompare(calendar, "visible", false);
+        calendar.cleared();
+        verify(!d.trackerConfirmation);
+        compare(callsOf("field").length, 0);
         d.destroy();
     }
 
@@ -846,9 +916,12 @@ TestCase {
         api.can = true;
         api.writeOn = true;
         const d = mkDoc(id);
-        const panel = byName("tracker-edit-conflict", d);
-        verify(!panel.visible);
+        verify(!byName("tracker-edit-conflict", d));
+        api.trackerEditFinished("someone-else", "description", "conflict", "x", { mine: "A", theirs: "B" });
+        verify(!byName("tracker-edit-conflict", d));
         api.trackerEditFinished(id, "description", "conflict", "changed", { mine: "my text", theirs: "their text" });
+        const panel = byName("tracker-edit-conflict", d);
+        verify(panel);
         tryVerify(() => panel.visible);
         // Laid out under the chips first: the button is where it is drawn.
         waitForRendering(d);
@@ -896,6 +969,37 @@ TestCase {
         // Another task's answer is not this one's.
         api.trackerEditFinished("someone-else", "title", "conflict", "x", { mine: "A", theirs: "B" });
         verify(!panel.visible);
+        d.destroy();
+    }
+
+    function test_tracker_conflict_cannot_steal_focus_or_a_choice_on_navigation() {
+        const id = ticket("conflict-nav");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const other = AppController.newTaskDraft("todo");
+        other._isNew = true;
+        other.title = "unrelated task";
+        verify(AppController.saveTask(other));
+        api.trackerEditFinished(id, "title", "conflict", "changed", { mine: "A", theirs: "B" });
+        const panel = byName("tracker-edit-conflict", d);
+        verify(panel && panel.visible);
+        // Jump before the queued focus request can run.
+        d.open(other.id, true);
+        wait(0);
+        verify(!panel.visible);
+        tryCompare(byName("task-doc-title", d), "activeFocus", true);
+        d.open(id);
+        api.trackerEditFinished(id, "title", "conflict", "changed", { mine: "C", theirs: "D" });
+        tryCompare(panel, "visible", true);
+        byName("tracker-edit-conflict-take", panel).clicked();
+        const dialog = findChild(panel, "tracker-edit-compare");
+        tryCompare(dialog, "opened", true);
+        d.open(other.id, true);
+        tryCompare(dialog, "visible", false);
+        verify(!panel.visible);
+        compare(callsOf("discard").length, 0);
+        compare(callsOf("overwrite").length, 0);
         d.destroy();
     }
 

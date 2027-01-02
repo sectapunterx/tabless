@@ -25,22 +25,21 @@ QString AppController::clipboardText() const {
 }
 
 QVariantList AppController::fullTextEntries(const Profile& p) const {
-  return m_fullTextIndex.entriesForProfile(p, tr_("search.notes"), tr_("search.docs"));
+  // The command list only displays a preview. Slice before copying, while
+  // the search index retains the complete source and every matching line.
+  return m_fullTextIndex.entriesForProfile(p, tr_("search.notes"), tr_("search.docs"), heap::search::FullTextIndex::kCommandPreviewLimit);
 }
 
 QVariantMap AppController::paletteTextPage(const QString& query, int offset, int limit, const QVariantMap& within) const {
   // Opening the palette already flushed every editor. Keep the active profile
   // first and transfer only the visible page, even when 2,000 notes match.
   int total = 0;
-  auto profiles = m_profiles;
-  const auto current = profileIndexOf(m_activeProfileId);
-  if(current > 0) {
-    profiles.move(current, 0);
-  }
-  const heap::search::FullTextIndex::PaletteScope scope{
-      within.value("profileId").toString(), within.value("kind").toString(), within.value("id").toString()};
+  const heap::search::FullTextIndex::PaletteScope scope{within.value("profileId").toString(),
+                                                        within.value("kind").toString(),
+                                                        within.value("id").toString(),
+                                                        profileIndexOf(m_activeProfileId)};
   const auto rows = m_fullTextIndex.search(
-      profiles, query, qBound(1, limit, 80), tr_("search.notes"), tr_("search.docs"), true, qMax(0, offset), &total, &scope);
+      m_profiles, query, qBound(1, limit, 80), tr_("search.notes"), tr_("search.docs"), true, qMax(0, offset), &total, &scope);
   return {{"total", total}, {"rows", rows}};
 }
 

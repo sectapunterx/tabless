@@ -81,6 +81,39 @@ TestCase {
         verify(!doc.opened);
     }
 
+    function test_closed_card_releases_only_saved_text_and_keeps_a_fast_reopen() {
+        const original = "build 42\r\nstep 2\n".repeat(75);
+        const first = mkTask("release local text", original);
+        const second = mkTask("second", "keep this");
+        const doc = make();
+        doc.open(first);
+        const body = findChild(doc, "task-doc-body");
+        const notes = findChild(doc, "task-doc-notes-editor");
+        verify(!findChild(doc, "task-doc-tracker-body"));
+        verify(!findChild(doc, "task-doc-desc-editor-body"));
+        notes.focusEditor();
+        tryVerify(() => notes.editor.activeFocus);
+        typeText("preserve me");
+        notes.releaseSavedText();
+        compare(notes.editor.text, "preserve me", "a pending keystroke must survive");
+        doc.close();
+        tryCompare(body, "savedText", "");
+        tryCompare(notes, "savedText", "");
+        compare(body.editor.length, 0);
+        compare(notes.source.length, 0);
+        verify(!notes.editor.canUndo && !notes.source.canUndo);
+        compare(AppController.taskLocalNotes(first), "preserve me");
+        doc.open(first);
+        compare(body.rawText, original);
+        compare(notes.editor.text, "preserve me");
+        doc.close();
+        doc.open(second);
+        waitForRendering(doc, 500);
+        compare(body.rawText, "keep this");
+        compare(notes.editor.length, 0);
+        doc.close();
+    }
+
     function test_live_debug_entry_preserves_both_sides_of_the_next_keystroke() {
         const id = mkTask("debug race", "in flight");
         const doc = make();
@@ -330,6 +363,68 @@ TestCase {
         doc.close();
     }
 
+    function test_multiline_note_paste_keeps_surrounding_text_caret_and_undo() {
+        const id = mkTask("replace the selection", "separate description");
+        const doc = make();
+        doc.open(id);
+        doc.focusPersonalNote();
+        const field = findChild(doc, "task-doc-notes-editor").editor;
+        tryCompare(field, "activeFocus", true);
+        const before = "start|", after = "|end";
+        const original = before + "old" + after;
+        field.insert(0, original);
+        field.select(before.length, before.length + 3);
+        const lines = "данные Δ\r\nnext sample\r\n".repeat(256);
+        const inserted = lines.replace(/\r\n/g, "\n");
+        AppController.copyToClipboard(lines);
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        compare(field.text, before + inserted + after);
+        compare(field.cursorPosition, before.length + inserted.length);
+        keyClick("x");
+        compare(field.text, before + inserted + "x" + after);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(field.text, before + inserted + after);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(field.text, original);
+        keyClick(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier);
+        compare(field.text, before + inserted + after);
+        doc.flush();
+        compare(AppController.taskLocalNotes(id), before + inserted + after);
+        compare(AppController.taskById(id).desc, "separate description");
+        doc.close();
+    }
+
+    function test_task_scroll_tracks_markup_in_nested_note() {
+        const id = mkTask("shared scroll", "a paragraph above the note\n".repeat(12));
+        const doc = make();
+        doc.open(id);
+        doc.focusPersonalNote();
+        const pane = findChild(doc, "task-doc-notes-editor");
+        const field = pane.editor;
+        const live = findChild(pane, "md-live-preview");
+        const scroll = findChild(doc, "task-doc-scroll");
+        tryCompare(field, "activeFocus", true);
+        const row = "- [ ] verify `value`\n";
+        const text = row.repeat(450);
+        AppController.copyToClipboard(text);
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        tryVerify(() => scroll.contentHeight > 10 * scroll.height && live.decorations.length > 0);
+        verify(!pane.clip && scroll.clip);
+        verify(live._winHeight < pane.height / 2);
+        for (const i of [449, 220, 0, 360, 12]) {
+            const at = i * row.length;
+            field.cursorPosition = at;
+            const y = field.mapToItem(scroll.contentItem, 0, field.positionToRectangle(at).y).y;
+            scroll.contentY = Math.max(0, Math.min(y - scroll.height / 2, scroll.contentHeight - scroll.height));
+            tryVerify(() => live.decorations.some(d => d.kind === "task" && d.start === at),
+                      3000, "missing checkbox on row " + i);
+            verify(live.decorations.length < 230, "offscreen rows created markup");
+        }
+        compare(field.text, text);
+        doc.close();
+        compare(AppController.taskLocalNotes(id), text);
+    }
+
     function test_empty_properties_are_not_shown() {
         const id = mkTask("chips probe");
         const doc = make();
@@ -384,8 +479,9 @@ TestCase {
         mouseClick(entry);
         tryCompare(activated, "count", 1);
         tryVerify(() => !menu.visible);
+        // The picker is created on the next event turn, after the menu closes.
+        tryVerify(() => !!findChild(doc, "te-waiting-picker")?.opened);
         const picker = findChild(doc, "te-waiting-picker");
-        tryVerify(() => picker.opened);
         compare(picker.target, id);
         compare(picker.owner, AppController.activeProfileId);
         keyClick(Qt.Key_Escape);

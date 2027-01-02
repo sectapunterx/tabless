@@ -1,11 +1,13 @@
 // Unit tests for the descriptor-driven tracker sync: the generic FieldMap
 // parser (RestIssueProvider), the provider registry's field mappings, the
 // bespoke Trello parsers, the SecretStore cache and the HTTP error formatter.
-// No network.
+// HTTP tests use a local FakeHttpServer.
 
 #include "FakeHttpServer.h"
 
 #include "integrations/CiStatus.h"
+#include "integrations/JiraProvider.h"
+#include "integrations/LiveSync.h"
 #include "integrations/OAuthRefresh.h"
 #include "integrations/ProviderRegistry.h"
 #include "integrations/ReplyError.h"
@@ -22,15 +24,22 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
+#include <QJsonArray>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTimeZone>
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <tuple>
 
 using namespace heap::integrations;
@@ -1427,7 +1436,7 @@ QByteArray nextLink(const QString& base, const QByteArray& pathAndQuery) {
   return "<" + base.toUtf8() + pathAndQuery + ">; rel=\"next\"";
 }
 
-struct PullWatcher {
+struct PullWatcher : QObject {
   QVector<ExternalTask> tasks;
   int fetched = 0;
   int failed = 0;
@@ -1435,11 +1444,11 @@ struct PullWatcher {
   QString lastError;
 
   explicit PullWatcher(IntegrationProvider* p) {
-    QObject::connect(p, &IntegrationProvider::tasksFetched, p, [this](const QVector<ExternalTask>& t) {
+    QObject::connect(p, &IntegrationProvider::tasksFetched, this, [this](const QVector<ExternalTask>& t) {
       tasks = t;
       ++fetched;
     });
-    QObject::connect(p, &IntegrationProvider::pullFailed, p, [this](int status, const QString& error) {
+    QObject::connect(p, &IntegrationProvider::pullFailed, this, [this](int status, const QString& error) {
       lastStatus = status;
       lastError = error;
       ++failed;
@@ -1872,7 +1881,666 @@ QList<QByteArray> queriesOf(const heap::testing::FakeHttpServer& srv, const QByt
   return out;
 }
 
+// Measure an actual provider round trip, including the loopback transport,
+// without busy-polling Qt. Assert counts, never a hardware-dependent deadline.
+struct RefreshRound {
+  QEventLoop loop;
+  int callbacks = 0;
+
+  void answered() {
+    ++callbacks;
+    loop.quit();
+  }
+
+  template<typename Start>
+  double measure(Start start) {
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog, &QTimer::timeout, &loop, &QEventLoop::quit);
+    watchdog.start(15000);
+    const int before = callbacks;
+    QElapsedTimer clock;
+    clock.start();
+    start();
+    if(callbacks == before) {
+      loop.exec();
+    }
+    const double ms = static_cast<double>(clock.nsecsElapsed()) / 1e6;
+    EXPECT_EQ(callbacks, before + 1);
+    return ms;
+  }
+};
+
+struct PullRound : RefreshRound {
+  explicit PullRound(IntegrationProvider* provider) : pulls(provider) {
+  }
+
+  PullWatcher pulls;
+};
+
+// Each request belongs to both author and assignee lists. Each commit is
+// distinct, so a duplicate CI read cannot be hidden by a shared commit.
+QSet<QByteArray> runningReviews(heap::testing::FakeHttpServer& server, bool lab, int count) {
+  QSet<QByteArray> paths;
+  const auto ci = [&](const QByteArray& path, const QJsonObject& body) {
+    const auto key = "GET " + path;
+    paths.insert(key);
+    server.route(key, {200, QJsonDocument(body).toJson(QJsonDocument::Compact), {}});
+  };
+  QJsonArray rows;
+  for(int n = 1; n <= count; ++n) {
+    const QString sha = QString::number(n, 16).rightJustified(40, QChar('0'));
+    const auto id = QByteArray::number(n);
+    const auto repo = server.base() + QStringLiteral("/acme/app");
+    if(lab) {
+      rows.append(QJsonObject{{"iid", n},
+                              {"title", "Compile"},
+                              {"state", "opened"},
+                              {"sha", sha},
+                              {"web_url", repo + QStringLiteral("/-/merge_requests/%1").arg(n)}});
+      ci("/api/v4/projects/acme%2Fapp/merge_requests/" + id,
+         {{"state", "opened"}, {"sha", sha}, {"head_pipeline", QJsonObject{{"id", n}, {"sha", sha}, {"status", "running"}}}});
+    } else {
+      // GitHub's search result does not tell us the current head.
+      rows.append(QJsonObject{{"number", n},
+                              {"title", "Compile"},
+                              {"state", "open"},
+                              {"pull_request", QJsonObject{}},
+                              {"html_url", repo + QStringLiteral("/pull/%1").arg(n)},
+                              {"repository_url", server.base() + QStringLiteral("/repos/acme/app")}});
+      ci("/repos/acme/app/pulls/" + id,
+         {{"state", "open"}, {"head", QJsonObject{{"sha", sha}, {"ref", "work"}}}, {"requested_reviewers", QJsonArray{}}});
+      const auto commit = "/repos/acme/app/commits/" + sha.toUtf8();
+      const QJsonObject check{{"id", n}, {"name", "test"}, {"status", "in_progress"}, {"head_sha", sha}};
+      ci(commit + "/check-runs", {{"total_count", 1}, {"check_runs", QJsonArray{check}}});
+      ci(commit + "/status", {{"statuses", QJsonArray{}}});
+    }
+  }
+  server.route(lab ? "GET /api/v4/issues" : "GET /issues", {200, "[]", {}});
+  if(lab) {
+    server.route("GET /api/v4/merge_requests", {200, QJsonDocument(rows).toJson(QJsonDocument::Compact), {}});
+  } else {
+    const auto page = QJsonDocument(QJsonObject{{"items", rows}}).toJson(QJsonDocument::Compact);
+    server.onRequest = [&server, page](const heap::testing::FakeHttpServer::Request& r) {
+      if(r.path == "/search/issues") {
+        const bool closed = QByteArray::fromPercentEncoding(r.query).contains("is:closed");
+        server.route(r.key(), {200, closed ? QByteArrayLiteral(R"({"items":[]})") : page, {}});
+      }
+    };
+  }
+  return paths;
+}
+
 }  // namespace
+
+TEST_F(PagingWalk, RefreshCostUnchangedReviewBatches) {
+  for(const bool lab : {true, false}) {
+    const auto forge = lab ? QStringLiteral("gitlab") : QStringLiteral("github");
+    for(const int count : {1, 25}) {
+      SCOPED_TRACE(forge.toStdString() + " reviews=" + std::to_string(count));
+      heap::testing::FakeHttpServer server;
+      const auto ciPaths = runningReviews(server, lab, count);
+      RestIssueProvider provider(forgeAt(forge));
+      provider.setConfig(
+          {{"host", server.base()}, {"token", "tok"}, {"pullRequests", true}, {lab ? "mrRoles" : "prRoles", "author,assignee"}});
+      PullRound round(&provider);
+      const auto& pulls = round.pulls;
+      int changes = 0;
+      QObject::connect(&provider, &IntegrationProvider::reviewCiUpdated, &round.loop, [&] {
+        ++changes;
+      });
+      QObject::connect(&provider, &RestIssueProvider::reviewPollingChanged, &round.loop, [&] {
+        round.answered();
+      });
+      QObject::connect(&provider, &IntegrationProvider::pullFailed, &round.loop, [&] {
+        round.loop.quit();
+      });
+
+      round.measure([&] {
+        provider.pullTasks();
+      });
+      ASSERT_EQ(pulls.fetched, 1);
+      ASSERT_EQ(pulls.failed, 0) << pulls.lastError.toStdString();
+      ASSERT_EQ(pulls.tasks.size(), count);
+      const auto snapshot = pulls.tasks;
+      const auto before = server.seen().size();
+      const auto ms = round.measure([&] {
+        provider.pullTasks();
+        provider.pullTasks();  // simultaneous auto-sync and manual refresh
+      });
+      ASSERT_EQ(pulls.fetched, 2);
+      ASSERT_EQ(pulls.failed, 0) << pulls.lastError.toStdString();
+      ASSERT_EQ(pulls.tasks.size(), count);
+      ASSERT_TRUE(provider.lastPullComplete());
+      QSet<QByteArray> reads;
+      for(auto i = before; i < server.seen().size(); ++i) {
+        const auto& path = server.seen().at(i);
+        if(ciPaths.contains(path)) {
+          EXPECT_FALSE(reads.contains(path)) << path.toStdString();
+          reads.insert(path);
+        }
+      }
+      EXPECT_EQ(reads, ciPaths);
+      EXPECT_EQ(server.seen().size() - before, 5 + ciPaths.size());  // issues and four role pages
+      for(int i = 0; i < count; ++i) {
+        const auto& task = pulls.tasks.at(i);
+        EXPECT_EQ(task.url, snapshot.at(i).url);
+        EXPECT_EQ(task.details, snapshot.at(i).details);
+        EXPECT_EQ(task.details.value("roles").toArray().size(), 2);
+        EXPECT_EQ(task.details.value("pipeline").toString(), "running");
+        EXPECT_EQ(task.details.value("ciHead").toString(), QString::number(i + 1, 16).rightJustified(40, QChar('0')));
+      }
+      std::printf("[ tracker-refresh ] %s reviews=%d unchanged_ms=%.3f gets=%d ci_gets=%d\n",
+                  qUtf8Printable(forge),
+                  count,
+                  ms,
+                  static_cast<int>(server.seen().size() - before),
+                  static_cast<int>(reads.size()));
+
+      // GitLab has a rotating live queue. GitHub reads an individual PR
+      // explicitly. Measure one slot apart from a full tracker refresh.
+      const auto& selected = snapshot.first();
+      const auto last = server.seen().size();
+      int completed = 0;
+      int busy = 0;
+      const auto one = round.measure([&] {
+        if(lab) {
+          provider.probeReview();
+          provider.probeReview();
+          return;
+        }
+        provider.refreshReviewCi(selected, false, [&](const ExternalTask& task, const QString& error) {
+          EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+          EXPECT_EQ(task.url, selected.url);
+          EXPECT_EQ(task.details, selected.details);
+          ++completed;
+        });
+        provider.refreshReviewCi(selected, false, [&](const ExternalTask&, const QString& error) {
+          EXPECT_EQ(error, "ci.busy");
+          ++busy;
+        });
+      });
+      EXPECT_EQ(completed, lab ? 0 : 1);
+      EXPECT_EQ(busy, lab ? 0 : 1);
+      EXPECT_EQ(server.seen().size() - last, lab ? 1 : 3);
+      EXPECT_EQ(round.callbacks, 3);
+      EXPECT_EQ(changes, 0);
+      EXPECT_EQ(pulls.fetched, 2);
+      EXPECT_EQ(writes(server), 0);
+      std::printf("[ tracker-refresh ] %s reviews=%d %s_ms=%.3f gets=%d updates=%d\n",
+                  qUtf8Printable(forge),
+                  count,
+                  lab ? "live_slot" : "explicit_ci",
+                  one,
+                  static_cast<int>(server.seen().size() - last),
+                  changes);
+    }
+  }
+}
+
+TEST_F(PagingWalk, ForgeStallsReleaseTheListCiQueueAndExplicitRefresh) {
+  for(const bool lab : {true, false}) {
+    const auto forge = lab ? QStringLiteral("gitlab") : QStringLiteral("github");
+    SCOPED_TRACE(forge.toStdString());
+    heap::testing::FakeHttpServer server;
+    runningReviews(server, lab, 2);
+    RestIssueProvider provider(forgeAt(forge));
+    provider.setConfig({{"host", server.base()}, {"token", "tok"}, {"pullRequests", true}, {lab ? "mrRoles" : "prRoles", "author"}});
+    auto* network = provider.findChild<QNetworkAccessManager*>();
+    ASSERT_NE(network, nullptr);
+    PullRound round(&provider);
+    const auto& pulls = round.pulls;
+    QObject::connect(&provider, &IntegrationProvider::tasksFetched, &round.loop, [&] {
+      round.answered();
+    });
+    QObject::connect(&provider, &IntegrationProvider::pullFailed, &round.loop, [&] {
+      round.answered();
+    });
+    const auto pull = [&] {
+      round.measure([&] {
+        provider.pullTasks();
+        provider.pullTasks();
+      });
+    };
+    // Inspect the actual request policy before shortening it on loopback.
+    int observed = 0;
+    QObject::connect(network, &QNetworkAccessManager::finished, &round.loop, [&](QNetworkReply* reply) {
+      EXPECT_GT(reply->request().transferTimeout(), 0);
+      EXPECT_LE(reply->request().transferTimeout(), 30000);
+      ++observed;
+    });
+    pull();
+    ASSERT_EQ(pulls.tasks.size(), 2);
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return observed == server.seen().size();
+    }));
+    const auto review = pulls.tasks.first();
+    network->setTransferTimeout(250);
+    const QByteArray issues = lab ? "GET /api/v4/issues" : "GET /issues";
+    heap::testing::FakeHttpServer::Response stalled;
+    stalled.stall = true;
+    stalled.status = 0;  // no headers at all
+    server.route(issues, stalled);
+    pull();
+    ASSERT_EQ(pulls.failed, 1);
+    EXPECT_EQ(pulls.lastStatus, 0);
+    EXPECT_FALSE(pulls.lastError.isEmpty());
+    EXPECT_FALSE(provider.lastPullComplete());
+    EXPECT_EQ(pulls.fetched, 1);
+    EXPECT_EQ(server.seen().count(issues), 2);
+
+    server.route(issues, {200, "[]", {}});
+    const QByteArray ci = lab ? "GET /api/v4/projects/acme%2Fapp/merge_requests/1"
+                              : "GET /repos/acme/app/commits/0000000000000000000000000000000000000001/status";
+    stalled.status = 200;  // TCP stays up after the headers, but the body never arrives
+    server.route(ci, stalled);
+    pull();
+    ASSERT_EQ(pulls.fetched, 2);
+    ASSERT_EQ(pulls.tasks.size(), 2);
+    EXPECT_EQ(pulls.failed, 1);
+    EXPECT_EQ(pulls.tasks.last().details.value("pipeline").toString(), "running");
+    EXPECT_FALSE(provider.reviewPolling(review.url, {}).value("error").toString().isEmpty());
+    const auto manual = [&](bool ok) {
+      round.measure([&] {
+        provider.refreshReviewCi(review, lab, [&, ok](const ExternalTask& result, const QString& error) {
+          EXPECT_EQ(error.isEmpty(), ok);
+          EXPECT_NE(error, "ci.busy");
+          EXPECT_EQ(result.url, ok ? review.url : QString{});
+          round.answered();
+        });
+      });
+    };
+    manual(false);
+    runningReviews(server, lab, 2);
+    manual(true);
+    EXPECT_EQ(server.seen().count(ci), 4);
+    EXPECT_TRUE(provider.reviewPolling(review.url, {}).value("error").toString().isEmpty());
+    if(lab) {
+      // The watched MR gets the first live slot. Its timeout must not
+      // leave the rotation busy when the second MR's turn comes.
+      ASSERT_TRUE(provider.watchingCi(review.url));
+      QObject::connect(&provider, &RestIssueProvider::reviewPollingChanged, &round.loop, [&] {
+        round.answered();
+      });
+      server.route(ci, stalled);
+      round.measure([&] {
+        provider.probeReview();
+      });
+      EXPECT_EQ(server.seen().count(ci), 5);
+      EXPECT_FALSE(provider.reviewPolling(review.url, {}).value("error").toString().isEmpty());
+      round.measure([&] {
+        provider.probeReview();
+      });
+      EXPECT_EQ(server.seen().last(), "GET /api/v4/projects/acme%2Fapp/merge_requests/2");
+    }
+    EXPECT_EQ(writes(server), 0);
+  }
+}
+
+TEST_F(PagingWalk, ForgeChangingAccountsDiscardsTheOldListProbeAndQueuedCi) {
+  enum class Source : unsigned char { List, Probe, Ci };
+  for(const auto source : {Source::List, Source::Probe, Source::Ci}) {
+    SCOPED_TRACE(static_cast<int>(source));
+    heap::testing::FakeHttpServer oldSite;
+    heap::testing::FakeHttpServer current;
+    runningReviews(oldSite, false, 2);
+    RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+    provider.setConfig({{"host", oldSite.base()}, {"token", "old"}, {"pullRequests", true}, {"prRoles", "author"}});
+    PullRound round(&provider);
+    const auto& pulls = round.pulls;
+    int probes = 0;
+    int completed = 0;
+    auto* network = provider.findChild<QNetworkAccessManager*>();
+    ASSERT_NE(network, nullptr);
+    QObject::connect(network, &QNetworkAccessManager::finished, &round.loop, [&] {
+      ++completed;
+    });
+    QObject::connect(&provider, &IntegrationProvider::changesProbed, &round.loop, [&] {
+      ++probes;
+    });
+    QObject::connect(&provider, &IntegrationProvider::tasksFetched, &round.loop, [&] {
+      round.answered();
+    });
+    const QByteArray trigger = source == Source::Ci ? "GET /repos/acme/app/pulls/1" : "GET /issues";
+    oldSite.route(trigger, {429, "{}", {{"Retry-After", "900"}}});
+    current.route("GET /issues", {200, "[]", {}});
+    // Switch after the old server has the request but before it replies.
+    oldSite.onRequest = [&, route = oldSite.onRequest](const heap::testing::FakeHttpServer::Request& r) {
+      route(r);
+      if(r.key() == trigger) {
+        provider.setConfig({{"host", current.base()}, {"token", "new"}});
+        provider.pullTasks();
+      }
+    };
+    round.measure([&] {
+      if(source == Source::Probe) {
+        provider.probeChanges(3);
+      } else {
+        provider.pullTasks();
+      }
+    });
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return completed == oldSite.seen().size() + current.seen().size();
+    }));
+    EXPECT_EQ(pulls.fetched, 1);
+    EXPECT_TRUE(pulls.tasks.isEmpty());
+    EXPECT_EQ(pulls.failed, 0);
+    EXPECT_EQ(probes, 0);
+    EXPECT_EQ(current.seen(), QList<QByteArray>{"GET /issues"});
+    ASSERT_FALSE(oldSite.seen().isEmpty());
+    EXPECT_EQ(oldSite.seen().last(), trigger);
+    EXPECT_FALSE(provider.throttledUntil().isValid());
+  }
+}
+
+TEST_F(PagingWalk, ForgeChangingAccountsReleasesExplicitCiAndAnswersEachCallerOnce) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray path = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  server.routeSequence(path,
+                       {{429, "{}", {{"Retry-After", "900"}}},
+                        {200, R"({"state":"opened","sha":"abc","head_pipeline":{"id":901,"sha":"abc","status":"running"}})", {}}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("gitlab")));
+  provider.setConfig({{"host", server.base()}, {"token", "old"}});
+  ExternalTask review;
+  review.url = server.base() + "/acme/app/-/merge_requests/17";
+  review.providerId = provider.id();
+  review.project = "acme/app";
+  review.externalId = "!17";
+  review.details = QJsonObject{{"kind", "mr"}, {"state", "opened"}};
+  RefreshRound round;
+  int old = 0;
+  int fresh = 0;
+  int polls = 0;
+  QObject::connect(&provider, &RestIssueProvider::reviewPollingChanged, &round.loop, [&] {
+    ++polls;
+  });
+  server.onRequest = [&](const heap::testing::FakeHttpServer::Request&) {
+    if(server.seen().size() == 1) {
+      provider.setConfig({{"host", server.base()}, {"token", "new"}});
+      provider.refreshReviewCi(review, false, [&](const ExternalTask& task, const QString& error) {
+        EXPECT_TRUE(error.isEmpty());
+        EXPECT_EQ(task.details.value("pipeline").toString(), "running");
+        if(++fresh + old == 2) {
+          round.answered();
+        }
+      });
+    }
+  };
+  round.measure([&] {
+    provider.refreshReviewCi(review, false, [&](const ExternalTask& task, const QString& error) {
+      EXPECT_EQ(error, "ci.changed");
+      EXPECT_TRUE(task.details.isEmpty());
+      if(++old + fresh == 2) {
+        round.answered();
+      }
+    });
+  });
+  EXPECT_EQ(old, 1);
+  EXPECT_EQ(fresh, 1);
+  EXPECT_EQ(polls, 1);
+  EXPECT_EQ(server.seen().count(path), 2);
+  EXPECT_FALSE(provider.throttledUntil().isValid());
+}
+
+TEST_F(PagingWalk, RefreshCostJiraLiveProbe) {
+  heap::testing::FakeHttpServer server;
+  JiraProvider jira;
+  jira.setConfig(server.base(), {}, QStringLiteral("token"), QStringLiteral("project = APP"));
+  jira.setDeployment(JiraDeployment::Server);
+  const QByteArray search = "POST /rest/api/2/search";
+  auto* network = jira.findChild<QNetworkAccessManager*>();
+  ASSERT_NE(network, nullptr);
+  PullRound round(&jira);
+  const auto& pulls = round.pulls;
+  bool ok = false;
+  int http = -1;
+  int retry = -1;
+  QDateTime newest;
+  QString error;
+  QObject::connect(&jira,
+                   &IntegrationProvider::changesProbed,
+                   &round.loop,
+                   [&](bool success, int status, int after, const QDateTime& at, const QString& reason) {
+                     ok = success;
+                     http = status;
+                     retry = after;
+                     newest = at;
+                     error = reason;
+                     round.answered();
+                   });
+  const auto baseline = QDateTime::fromString(QStringLiteral("2026-10-19T10:00:00Z"), Qt::ISODate);
+  const auto tick = baseline.addSecs(live::kProbeHiddenSecs);
+  for(const int code : {200, 200, 304, 401, 429, 0}) {
+    SCOPED_TRACE(code);
+    heap::testing::FakeHttpServer::Response response;
+    response.status = code;
+    if(code == 200) {
+      response.body = R"({"issues":[{"key":"APP-1","fields":{"updated":"2026-10-19T10:00:00.000+0000"}}]})";
+    } else if(code == 304) {
+      // A proxy returns no changes. Jira's JQL probe is a POST, not an
+      // ETag request, so verify that we retain our existing watermark.
+      response.body.clear();
+    } else if(code == 429) {
+      response.headers = {{"Retry-After", "900"}};
+    } else if(code == 0) {
+      // Only shorten the transport timeout in this fixture. A closed
+      // socket exercises a different retry path in JiraProvider.
+      response.stall = true;
+      network->setTransferTimeout(250);
+    }
+    server.route(search, response);
+    live::ProbeState state;
+    live::pullAnswered(state, baseline, baseline);
+    ASSERT_EQ(live::nextAction(state, live::Presence::Hidden, false, false, tick), live::Action::Probe);
+    live::probeSent(state, tick);
+    EXPECT_EQ(live::nextAction(state, live::Presence::Hidden, false, false, tick), live::Action::None);
+    const auto before = server.seen().size();
+    const auto ms = round.measure([&] {
+      jira.probeChanges(live::probeWindowMinutes(state.lastPull, tick));
+    });
+    ASSERT_EQ(server.seen().size(), before + 1);
+    ASSERT_EQ(server.seen().last(), search);
+    EXPECT_EQ(QJsonDocument::fromJson(server.lastBody()).object().value("maxResults").toInt(), 1);
+    EXPECT_EQ(http, code);
+    EXPECT_EQ(ok, code == 200 || code == 304);
+    EXPECT_EQ(error.isEmpty(), ok);
+    EXPECT_EQ(newest, code == 200 ? baseline : QDateTime());
+    EXPECT_EQ(retry, code == 429 ? 900 : 0);
+    EXPECT_FALSE(live::probeAnswered(state, ok, http, retry, newest, tick));
+    EXPECT_EQ(state.watermark, baseline);
+    EXPECT_FALSE(state.inFlight);
+    EXPECT_EQ(state.failures, ok ? 0 : 1);
+    EXPECT_EQ(live::mayPull(state, tick), ok);
+    if(code == 429) {
+      EXPECT_EQ(state.retryAt, tick.addSecs(900));
+    }
+    if(before > 0) {  // first 200 warms the manager
+      std::printf("[ tracker-refresh ] jira http=%d test_timeout_ms=%d probe_ms=%.3f requests=1 retry_after=%d\n",
+                  code,
+                  code == 0 ? 250 : 0,
+                  ms,
+                  retry);
+    }
+  }
+  EXPECT_EQ(round.callbacks, 6);
+  EXPECT_EQ(pulls.fetched + pulls.failed, 0);
+}
+
+TEST_F(PagingWalk, JiraBoundsServerDiscoveryAndJqlButLeavesTheCommentWriteAlone) {
+  for(const bool cloud : {false, true}) {
+    SCOPED_TRACE(cloud ? "Cloud" : "Server");
+    JiraProvider::resetSiteCachesForTesting();
+    heap::testing::FakeHttpServer server;
+    const QByteArray info = "GET /rest/api/2/serverInfo";
+    server.route(info, {200, cloud ? R"({"deploymentType":"Cloud"})" : R"({"deploymentType":"Server"})", {}});
+    QList<QByteArray> expected{info};
+    if(cloud) {
+      // Scoped tokens resolve the tenant before repeating the read.
+      server.route("POST /rest/api/3/search/jql", {401, "{}", {}});
+      server.route("GET /_edge/tenant_info", {200, R"({"cloudId":"tenant"})", {}});
+      expected << "POST /rest/api/3/search/jql" << "GET /_edge/tenant_info";
+    }
+    const QByteArray api = cloud ? "/ex/jira/tenant/rest/api/3" : "/rest/api/2";
+    const auto search = "POST " + api + (cloud ? "/search/jql" : "/search");
+    const auto issue = "GET " + api + "/issue/APP-1";
+    const auto comment = "POST " + api + "/issue/APP-1/comment";
+    server.route(search, {200, R"({"issues":[]})", {}});
+    server.route(issue, {200, R"({"key":"APP-1","fields":{"project":{"key":"APP"}}})", {}});
+    server.route(comment, {201, R"({"id":"99"})", {}});
+    expected << search << issue << comment;
+    JiraProvider jira;
+    jira.setGatewayRoot(server.base());
+    jira.setConfig(server.base(), "test@example.invalid", "token", "project = APP");
+    auto* network = jira.findChild<QNetworkAccessManager*>();
+    ASSERT_NE(network, nullptr);
+    EXPECT_EQ(network->transferTimeout(), 0);
+    RefreshRound round;
+    int observed = 0;
+    QObject::connect(network, &QNetworkAccessManager::finished, &round.loop, [&](QNetworkReply* reply) {
+      ++observed;
+      const auto request = reply->request();
+      if(request.url().path().endsWith("/comment")) {
+        EXPECT_EQ(request.transferTimeout(), QNetworkRequest{}.transferTimeout());
+      } else {
+        EXPECT_GT(request.transferTimeout(), 0);
+        EXPECT_LE(request.transferTimeout(), 30000);
+      }
+    });
+    QObject::connect(&jira, &IntegrationProvider::changesProbed, &round.loop, [&](bool ok, int status) {
+      EXPECT_TRUE(ok);
+      EXPECT_EQ(status, 200);
+      round.answered();
+    });
+    round.measure([&] {
+      jira.probeChanges(3);
+    });
+    round.measure([&] {
+      jira.postComment(
+          "APP-1",
+          "APP",
+          "Ready",
+          [] {
+            return true;
+          },
+          [&](bool ok, const QString& error) {
+            EXPECT_TRUE(ok) << error.toStdString();
+            round.answered();
+          });
+    });
+    EXPECT_EQ(server.seen(), expected);
+    EXPECT_EQ(observed, expected.size());
+  }
+}
+
+TEST_F(PagingWalk, JiraStalledSearchReleasesThePullAndKeepsRateLimitBackoff) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray search = "POST /rest/api/2/search";
+  server.route("GET /rest/api/2/field", {200, "[]", {}});
+  heap::testing::FakeHttpServer::Response stalled;  // HTTP 200 headers, no body
+  stalled.stall = true;
+  server.routeSequence(
+      search,
+      {stalled, {429, "{}", {{"Retry-After", "900"}}}, {200, R"({"issues":[{"key":"APP-1","fields":{"summary":"Recovered"}}]})", {}}});
+  JiraProvider jira;
+  jira.setConfig(server.base(), {}, QStringLiteral("token"), QStringLiteral("project = APP"));
+  jira.setDeployment(JiraDeployment::Server);
+  auto* network = jira.findChild<QNetworkAccessManager*>();
+  ASSERT_NE(network, nullptr);
+  network->setTransferTimeout(500);
+  PullRound round(&jira);
+  const auto& pulls = round.pulls;
+  QObject::connect(&jira, &IntegrationProvider::pullFailed, &round.loop, [&] {
+    round.answered();
+  });
+  QObject::connect(&jira, &IntegrationProvider::tasksFetched, &round.loop, [&] {
+    round.answered();
+  });
+  const auto refresh = [&] {
+    round.measure([&] {
+      jira.pullTasks();
+      jira.pullTasks();
+    });
+  };
+  refresh();
+  ASSERT_EQ(pulls.failed, 1);
+  EXPECT_EQ(pulls.lastStatus, 0);
+  EXPECT_FALSE(pulls.lastError.isEmpty());
+  EXPECT_FALSE(jira.lastPullComplete());
+  EXPECT_EQ(jira.lastRetryAfterSecs(), 0);
+  EXPECT_EQ(server.seen().count(search), 1);
+  refresh();
+  ASSERT_EQ(pulls.failed, 2);
+  EXPECT_EQ(pulls.lastStatus, 429);
+  EXPECT_EQ(jira.lastRetryAfterSecs(), 900);
+  EXPECT_EQ(pulls.fetched, 0);
+  EXPECT_EQ(server.seen().count(search), 2);
+  // The controller owns the backoff. Simulate its next allowed turn.
+  refresh();
+  EXPECT_EQ(pulls.failed, 2);
+  EXPECT_EQ(pulls.fetched, 1);
+  EXPECT_TRUE(jira.lastPullComplete());
+  ASSERT_EQ(pulls.tasks.size(), 1);
+  EXPECT_EQ(pulls.tasks.first().externalId, "APP-1");
+  EXPECT_EQ(server.seen().count(search), 3);
+}
+
+TEST_F(PagingWalk, JiraRequiresARealSearchPageBeforeReplacingTheBoard) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray search = "POST /rest/api/3/search/jql";
+  server.route("GET /rest/api/3/field", {200, "[]", {}});
+  server.routeSequence(search,
+                       {{200, R"({"issues":[{"key":"APP-1","fields":{"summary":"Original"}}],"isLast":true})", {}},
+                        {304, "", {}},
+                        {200, "<html>Sign in</html>", {}},
+                        {200, R"({"issues":[{"key":"APP-2","fields":{"summary":"Next"}}],"nextPageToken":"two","isLast":false})", {}},
+                        {304, "", {}},
+                        {200, R"({"issues":[],"isLast":true})", {}}});
+  JiraProvider jira;
+  jira.setConfig(server.base(), QStringLiteral("test@example.invalid"), QStringLiteral("token"), {});
+  jira.setDeployment(JiraDeployment::Cloud);
+  PullRound round(&jira);
+  const auto& pulls = round.pulls;
+  QObject::connect(&jira, &IntegrationProvider::pullFailed, &round.loop, [&] {
+    round.answered();
+  });
+  QObject::connect(&jira, &IntegrationProvider::tasksFetched, &round.loop, [&] {
+    if(jira.lastPullComplete()) {
+      round.answered();
+    }
+  });
+  const auto refresh = [&] {
+    round.measure([&] {
+      jira.pullTasks();
+      jira.pullTasks();
+    });
+  };
+  refresh();
+  ASSERT_EQ(pulls.fetched, 1);
+  ASSERT_EQ(pulls.tasks.size(), 1);
+  for(int failure = 1; failure <= 2; ++failure) {
+    refresh();
+    EXPECT_EQ(pulls.failed, failure);
+    EXPECT_EQ(pulls.lastStatus, 0);
+    EXPECT_TRUE(pulls.lastError.contains(failure == 1 ? "304" : "200"));
+    EXPECT_FALSE(jira.lastPullComplete());
+    ASSERT_EQ(pulls.fetched, 1);
+    ASSERT_EQ(pulls.tasks.size(), 1);
+    EXPECT_EQ(pulls.tasks.first().externalId, "APP-1");
+  }
+  refresh();
+  EXPECT_FALSE(jira.lastPullComplete());
+  EXPECT_EQ(pulls.failed, 3);
+  EXPECT_TRUE(pulls.lastError.contains("304"));
+  EXPECT_EQ(pulls.fetched, 2);
+  ASSERT_EQ(pulls.tasks.size(), 1);
+  EXPECT_EQ(pulls.tasks.first().externalId, "APP-2");
+  refresh();
+  EXPECT_TRUE(jira.lastPullComplete());
+  EXPECT_EQ(pulls.failed, 3);
+  EXPECT_EQ(pulls.fetched, 3);
+  EXPECT_TRUE(pulls.tasks.isEmpty());
+  EXPECT_EQ(server.seen().count(search), 6);
+}
 
 TEST_F(PagingWalk, GitlabPullsMergeRequestsAssignedAndToReviewByDefault) {
   heap::testing::FakeHttpServer srv;
@@ -3347,8 +4015,16 @@ TEST_F(PagingWalk, ReviewFileDoesNotResumeAnExpiredRequestOrFollowRedirects) {
 }
 
 TEST_F(PagingWalk, ReviewFileStopsBeforeTheNextRequestWhenTheConnectionChanges) {
+  const auto feature = heap::net::features::mrThreads();
+  auto& gate = heap::net::FeatureGate::instance();
+  gate.forget(feature);
   for(const bool retire : {false, true}) {
     ReviewFileCase c;
+    if(retire) {
+      // A late rate limit from the disconnected server must not count
+      // against the account now using the shared review gate.
+      c.server.route(c.subject, {429, "{}", {{"Retry-After", "900"}}});
+    }
     bool answered = false;
     c.provider.collapsedReviewFile(
         c.review,
@@ -3358,7 +4034,7 @@ TEST_F(PagingWalk, ReviewFileStopsBeforeTheNextRequestWhenTheConnectionChanges) 
           return true;
         },
         [&](const QJsonValue& value, const QString& error) {
-          EXPECT_FALSE(error.isEmpty());
+          EXPECT_EQ(error, "review.changed");
           EXPECT_TRUE(value.toObject().isEmpty());
           answered = true;
         });
@@ -3368,14 +4044,22 @@ TEST_F(PagingWalk, ReviewFileStopsBeforeTheNextRequestWhenTheConnectionChanges) 
       c.provider.setConfig({{"host", c.server.base()}, {"token", "new-account"}});
     }
     EXPECT_TRUE(heap::testing::waitFor(answered));
+    EXPECT_EQ(c.server.seen().count(c.subject), 1);
     EXPECT_EQ(c.rawReads(), 0);
     EXPECT_TRUE(queriesOf(c.server, c.diff.mid(4)).isEmpty());
     EXPECT_EQ(writes(c.server), 0);
+    EXPECT_TRUE(gate.record(feature).clean());
+    EXPECT_FALSE(c.provider.throttledUntil().isValid());
   }
 }
 
 TEST_F(PagingWalk, ReviewFileBoundsDecodedBytesIncludingResponsesWithoutALength) {
   ReviewFileCase c;
+  const auto expectLocalLimit = [&] {
+    c.read("review.fileLimit");
+    const auto feature = heap::net::features::mrThreads();
+    EXPECT_TRUE(heap::net::FeatureGate::instance().record(feature).clean());
+  };
   const int limit = 8 * 1024 * 1024;
   auto data = QJsonDocument(c.response).toJson(QJsonDocument::Compact);
   data.append(QByteArray(limit - data.size(), ' '));
@@ -3383,14 +4067,14 @@ TEST_F(PagingWalk, ReviewFileBoundsDecodedBytesIncludingResponsesWithoutALength)
   EXPECT_EQ(c.read().value("path").toString(), "new.cpp");
   data.append(' ');
   c.server.route(c.raw, {200, data, {}, true});
-  c.read("review.fileLimit");
+  expectLocalLimit();
   c.server.route(c.raw, {200, data, {}});
-  c.read("review.fileLimit");
+  expectLocalLimit();
   // qCompress adds a four-byte size before the zlib stream.
   const auto compressed = qCompress(data, 1).mid(4);
   ASSERT_LT(compressed.size(), limit);
   c.server.route(c.raw, {200, compressed, {{"Content-Encoding", "deflate"}}});
-  c.read("review.fileLimit");
+  expectLocalLimit();
   EXPECT_EQ(c.rawReads(), 4);
 }
 
@@ -4726,6 +5410,15 @@ TEST_F(PagingWalk, GithubRerunRequiresTheSelectedActionsJobAndTheExactCheckRunUr
   EXPECT_FALSE(jobs.last().toMap().value("retryable").toBool());
   RestIssueProvider provider(forgeAt(QStringLiteral("github")));
   provider.setConfig({{"host", server.base()}, {"token", "tok"}, {"writeCi", true}});
+  auto* network = provider.findChild<QNetworkAccessManager*>();
+  ASSERT_NE(network, nullptr);
+  int observedWrites = 0;
+  QObject::connect(network, &QNetworkAccessManager::finished, &provider, [&](QNetworkReply* reply) {
+    if(reply->operation() != QNetworkAccessManager::GetOperation) {
+      ++observedWrites;
+      EXPECT_EQ(reply->request().transferTimeout(), QNetworkRequest{}.transferTimeout());
+    }
+  });
   ExternalTask review;
   review.url = server.base() + QStringLiteral("/acme/app/pull/5");
   review.providerId = provider.id();
@@ -4764,6 +5457,83 @@ TEST_F(PagingWalk, GithubRerunRequiresTheSelectedActionsJobAndTheExactCheckRunUr
   EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
   EXPECT_EQ(writes(server), 1);
   EXPECT_EQ(server.seen().count(post), 1);
+  EXPECT_EQ(observedWrites, 1);
+}
+
+TEST_F(PagingWalk, GithubSkipsCommitStatusOnlyForAConfirmedFailedCheckInThisAttempt) {
+  heap::testing::FakeHttpServer server;
+  const QByteArray pull = "GET /repos/acme/app/pulls/5";
+  const QByteArray checks = "GET /repos/acme/app/commits/abc123/check-runs";
+  const QByteArray status = "GET /repos/acme/app/commits/abc123/status";
+  server.route(pull, {200, R"({"state":"open","head":{"sha":"abc123","ref":"work"},"requested_reviewers":[{"login":"dev"}]})", {}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  provider.setConfig({{"host", server.base()}, {"token", "tok"}});
+  ExternalTask review;
+  review.url = server.base() + QStringLiteral("/acme/app/pull/5");
+  review.providerId = provider.id();
+  review.project = "acme/app";
+  review.externalId = "5";
+  review.details = QJsonDocument::fromJson(R"({"kind":"pr","headSha":"decaf","ciAttempt":"1","pipelineAt":"old"})").object();
+  RefreshRound round;
+  const auto refresh =
+      [&](const QJsonArray& rows, const QByteArray& response, bool needStatus, const QString& expected, const QString& error = {}) {
+        SCOPED_TRACE(QJsonDocument(rows).toJson(QJsonDocument::Compact).toStdString());
+        server.route(checks,
+                     {200, QJsonDocument(QJsonObject{{"check_runs", rows}, {"total_count", static_cast<int>(rows.size())}}).toJson(), {}});
+        server.route(status, {200, response, {}});
+        const auto before = server.seen().size();
+        ExternalTask result;
+        QString failure;
+        round.measure([&] {
+          provider.refreshReviewCi(review, false, [&](const ExternalTask& update, const QString& reason) {
+            result = update;
+            failure = reason;
+            round.answered();
+          });
+        });
+        QList<QByteArray> requests{pull, checks};
+        if(needStatus) {
+          requests.append(status);
+        }
+        EXPECT_EQ(server.seen().mid(before), requests);
+        ASSERT_EQ(failure, error);
+        if(!error.isEmpty()) {
+          EXPECT_TRUE(result.details.isEmpty());
+          return;
+        }
+        EXPECT_EQ(result.url, review.url);
+        EXPECT_EQ(result.details.value("pipeline").toString(), expected);
+        EXPECT_EQ(result.details.value("ciAttempt").toString(), heap::ci::githubAttempt(rows));
+        for(const auto* key : {"ciHead", "ciRef", "ciSha", "headSha"}) {
+          EXPECT_EQ(result.details.value(key).toString(), "abc123");
+        }
+        EXPECT_EQ(result.details.value("pipelineUrl").toString(), review.url + "/checks");
+        EXPECT_FALSE(result.details.contains("pipelineAt"));
+        EXPECT_EQ(result.details.value("sourceBranch").toString(), "work");
+        EXPECT_EQ(result.details.value("reviewers").toArray(), QJsonArray{"dev"});
+        review = result;
+      };
+  const auto completed = [](int id, const QString& conclusion) {
+    return QJsonObject{{"id", id}, {"status", "completed"}, {"head_sha", "abc123"}, {"conclusion", conclusion}};
+  };
+  const auto failed = completed(11, "failure");
+  const QJsonObject running{{"id", 12}, {"status", "in_progress"}};
+  const QByteArray passing = R"({"state":"success","statuses":[{}]})";
+  const QByteArray failing = R"({"state":"failure","statuses":[{}]})";
+  const QByteArray none = R"({"state":"pending","statuses":[]})";
+  refresh({running, failed}, passing, false, "failed");
+  refresh({failed, running}, passing, false, "failed");
+  // A retry can replace all check IDs on the same head.
+  refresh({completed(13, "success")}, passing, true, "success");
+  refresh({completed(13, "success")}, failing, true, "failed");
+  refresh({completed(14, "skipped")}, none, true, {});
+  refresh({completed(15, "unknown")}, failing, true, "failed");
+  refresh({completed(16, "cancelled")}, none, true, "canceled");
+  refresh({running}, passing, true, "running");
+  refresh({}, passing, true, "success");
+  refresh({completed(17, "timed_out")}, "{}", false, "failed");
+  refresh({completed(18, "success")}, "{}", true, {}, "ci.invalid");
+  refresh({failed, failed}, passing, false, {}, "ci.changed");
 }
 
 TEST_F(PagingWalk, GithubRefreshAndJobsAgreeOnThe101stCheckAndRejectAMixedAttempt) {
@@ -4804,6 +5574,7 @@ TEST_F(PagingWalk, GithubRefreshAndJobsAgreeOnThe101stCheckAndRejectAMixedAttemp
   ASSERT_TRUE(heap::testing::waitFor(finished));
   ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
   EXPECT_EQ(details.value(QStringLiteral("pipeline")).toString(), QStringLiteral("failed"));
+  EXPECT_FALSE(server.seen().contains("GET /repos/acme/app/commits/abc123/status"));
   QVariantList jobs;
   QVariantMap counts;
   QObject::connect(&provider,

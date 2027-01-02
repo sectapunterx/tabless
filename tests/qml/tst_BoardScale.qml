@@ -10,6 +10,7 @@
 import QtQuick
 import QtTest
 import TodoCpp
+import "../../qml/TaskViewport.js" as TaskViewport
 
 TestCase {
     id: tc
@@ -71,6 +72,32 @@ TestCase {
         const item = index >= 0 ? list.itemAtIndex(index) : null;
         return item ? {id: item.taskId, index, offset: Math.round(item.y - list.contentY)} : {id:"", index:-1, offset:0};
     }
+    function test_list_round_trip_reads_only_the_anchor_and_its_neighbours() {
+        let visited = 0, bulkReads = 0, positioned = -1;
+        const view = {
+            count: 10000, height: 300, originY: 0, contentY: 150007, contentHeight: 300000,
+            indexAt: (x, y) => Math.floor(y / 30),
+            itemAtIndex: i => ({ y: i * 30, height: 30 }),
+            cancelFlick: () => {}, forceLayout: () => {},
+            positionViewAtIndex: i => { positioned = i; }
+        };
+        const read = i => { ++visited; return "id-" + i; };
+        const keys = () => { ++bulkReads; return ["other", "id-4999", "id-5001"]; };
+        const anchor = TaskViewport.capture(view, keys, read);
+        compare(visited, 3);
+        view.contentY = 0;
+        TaskViewport.restore(view, anchor, keys, read);
+        compare(visited, 4);
+        compare(bulkReads, 0);
+        compare(positioned, 5000);
+        compare(view.contentY, 150007);
+
+        // The task was removed while away. Prefer the next over the previous.
+        view.count = 3;
+        TaskViewport.restore(view, anchor, keys, i => i < view.count ? "other" : "");
+        compare(bulkReads, 1);
+        compare(positioned, 2);
+    }
     function test_temporary_search_restores_task_and_offset_in_both_views() {
         seed(140);
         try {
@@ -110,6 +137,42 @@ TestCase {
                 wait(0);
             }
         } finally { unseed(); }
+    }
+
+    function test_a_folded_column_counts_and_reveals_selection_before_building_cards() {
+        const saved = AppController.appSettingsJson;
+        const status = AppController.statuses.find(s => AppController.statusCategory(s.id) !== "done").id;
+        const draft = AppController.newTaskDraft(status);
+        draft._isNew = true;
+        draft.title = "Selection under a folded column";
+        verify(AppController.saveTask(draft));
+        let board = null;
+        try {
+            const settings = JSON.parse(saved || "{}");
+            settings.boardCollapsed = [status];
+            AppController.appSettingsJson = JSON.stringify(settings);
+            board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
+            waitForRendering(board);
+            const col = board.columnAt(AppController.statuses.findIndex(s => s.id === status));
+            verify(col.folded);
+            verify(col.taskFilter.ids().indexOf(draft.id) >= 0);
+            compare(countCards(col.taskList, { n: 0 }).n, 0);
+            AppController.setSelectedTaskIds([draft.id]);
+            tryCompare(board, "foldedCount", 1);
+            board.revealSelected();
+            tryVerify(() => !col.folded && col.taskList.count === col.taskFilter.count);
+            tryVerify(() => !!col.taskList.itemAtIndex(col.taskFilter.ids().indexOf(draft.id)));
+            verify(AppController.isTaskSelected(draft.id));
+            board.toggleCollapsed(status);
+            verify(col.folded);
+            compare(col.taskList.count, col.taskFilter.count, "folding again detached the live list");
+        } finally {
+            if (board) { board.destroy(); wait(0); }
+            AppController.clearSelection();
+            AppController.appSettingsJson = saved;
+            AppController.deleteTask(draft.id);
+            AppController.clearPendingUndo();
+        }
     }
 
     function test_the_board_builds_one_delegate_per_task_not_per_column() {

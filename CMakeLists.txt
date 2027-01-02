@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.14.4 LANGUAGES C CXX)
+project(heap VERSION 0.14.5 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -387,6 +387,7 @@ qt_add_library(heap_core STATIC
     src/integrations/IntegrationI18n.cpp
     src/diag/IssueReport.cpp
     src/diag/PerfLog.cpp
+    src/Diagnostics.cpp
     src/diag/FrameLog.cpp
     # ── audit-int: end ──
     # ── audit-perf: begin ──
@@ -531,10 +532,13 @@ qt_add_qml_module(heap_core
         qml/ReviewEntry.qml
         qml/JiraIssueFields.qml
         qml/RelatedIssueDialog.qml
+        qml/RelatedIssueHost.qml
+        qml/DiagnosticDialog.qml
         qml/TicketDialog.qml
         qml/JiraCreateOptions.qml
         qml/TrackerFormFields.qml
         qml/CiPopover.qml
+        qml/CiPopoverHost.qml
         qml/TaskOwnersPanel.qml
         qml/TaskThreadsPanel.qml
         qml/MrDots.qml
@@ -546,6 +550,7 @@ qt_add_qml_module(heap_core
         qml/SectionHeader.qml
         qml/MeetingIcon.qml
         qml/Icon.qml
+        qml/IconGlyphs.js
         qml/IssueTypeIcon.qml
         qml/IssueType.js
         qml/AutoScrollMarker.qml
@@ -596,6 +601,7 @@ qt_add_qml_module(heap_core
         qml/GitContextDialog.qml
         qml/TableImportDialog.qml
         qml/LinkConfirmDialog.qml
+        qml/LinkConfirmHost.qml
         qml/AttachmentChips.qml
         qml/AttachmentImport.qml
         # ── audit-know: end ──
@@ -712,6 +718,7 @@ qt_add_qml_module(heap_core
         qml/AppMenu.qml
         qml/PopEnter.qml
         qml/PopupArrival.qml
+        qml/PopupSlot.qml
         qml/PanelArrival.qml
         qml/AppMenuItem.qml
         qml/AppMenuHeader.qml
@@ -812,6 +819,7 @@ qt_add_qml_module(heap_core
         qml/KeyRules.js
     SOURCES
         src/AppController.h
+        src/Diagnostics.h
         src/ProfileTransfer.h
         src/Models.h
         src/TaskFilterProxy.h
@@ -1340,6 +1348,17 @@ if(WIN32)
             set(_copy_ucrt COMMAND ${CMAKE_COMMAND} -E true)
         endif()
 
+        # Keep symbols in the build tree. MinGW can append a COFF symbol table
+        # larger than the mapped image itself when Qt generates C++ bindings.
+        # Strip only the three staged executables, before the smoke test and signing.
+        set(_strip_portable)
+        if(MINGW AND CMAKE_STRIP AND CMAKE_BUILD_TYPE STREQUAL "Release")
+            set(_strip_portable COMMAND "${CMAKE_STRIP}" --strip-all
+                    "${PORTABLE_DIR}/$<TARGET_FILE_NAME:heap>"
+                    "${PORTABLE_DIR}/$<TARGET_FILE_NAME:heap-updater>"
+                    "${PORTABLE_DIR}/$<TARGET_FILE_NAME:heap-cli>")
+        endif()
+
         add_custom_target(portable
                 DEPENDS heap heap-updater heap-cli
                 COMMAND ${CMAKE_COMMAND} -E rm -rf          "${PORTABLE_DIR}"
@@ -1347,6 +1366,7 @@ if(WIN32)
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-updater>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-cli>" "${PORTABLE_DIR}/"
+                ${_strip_portable}
                 COMMAND ${CMAKE_COMMAND} -E env "PATH=${_windeploy_path}"
                         ${WINDEPLOYQT_EXECUTABLE}
                         --no-translations

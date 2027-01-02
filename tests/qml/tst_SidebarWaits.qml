@@ -34,8 +34,14 @@ TestCase {
               system: false, resolvable: true, resolved: !!resolved }] }]);
     }
     function make() {
-        const b = createTemporaryQmlObject('import TodoCpp; SidebarWaits { width: 260 }', host);
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarWaits { width: Theme.px(260) }', host);
         verify(b !== null);
+        // Initial rows arrive on completion. Wait for the layout to give
+        // them their actual hit targets and choose the matching age label.
+        if (b.visible && b.rows.length) {
+            waitForPolish(b);
+            tryVerify(() => !!row(b, 0) && row(b, 0).width >= Theme.px(236));
+        }
         return b;
     }
     function row(b, i) { return findChild(b, "sidebar-wait-" + i); }
@@ -44,6 +50,86 @@ TestCase {
         const b = make();
         compare(b.rows.length, 0);
         verify(!b.visible, "nobody waits: no block");
+        verify(!findChild(b, "sidebar-wait-detail"));
+        verify(!findChild(b, "sidebar-wait-menu"));
+    }
+
+    function test_hidden_waits_keep_the_count_without_the_preview_or_context_menu() {
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url479, "Review me", "ira", ["fin"], "fin", "[]"));
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarWaits { inPopover: true; visible: false; width: 260 }', host);
+        compare(b.liveCount, 1);
+        verify(b.hasAny);
+        compare(b.rows.length, 0);
+        verify(!b._details);
+        verify(!row(b, 0));
+        verify(!findChild(b, "sidebar-wait-detail"));
+        verify(!findChild(b, "sidebar-wait-menu"));
+        b.visible = true;
+        tryVerify(() => !!row(b, 0));
+        const anchor = row(b, 0);
+        b.rowActive(0, anchor, false);
+        b.rowIdle(0);
+        verify(!findChild(b, "sidebar-wait-detail"), "passing over a row skips the preview");
+        findChild(anchor, "sidebar-wait-open").forceActiveFocus();
+        const card = findChild(b, "sidebar-wait-detail");
+        verify(!!card);
+        tryCompare(card, "opened", true);
+        verify(!findChild(b, "sidebar-wait-menu"));
+        keyClick(Qt.Key_Menu);
+        const menu = findChild(b, "sidebar-wait-menu");
+        verify(!!menu);
+        tryCompare(menu, "opened", true);
+        tryCompare(card, "visible", false);
+        b.visible = false;
+        tryCompare(menu, "visible", false);
+        compare(b.liveCount, 1);
+        compare(b.detailIndex, -1);
+        compare(b.rows.length, 0);
+        verify(!b._details);
+        b.visible = true;
+        tryVerify(() => !!row(b, 0));
+        compare(b.rows[0].url, tc.url479);
+    }
+
+    function test_closed_badge_keeps_history_but_excludes_fading_and_snoozed_reviews() {
+        const now = new Date();
+        now.setHours(12, 0, 0, 0);
+        AppController.setWaitsClockForTest(now);
+        // On first use the compact sidebar only shows the section if it
+        // has something to open. Visibility must not decide that predicate.
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarWaits { inPopover: true; width: 260; property bool flyout: true; visible: flyout && hasAny }', host);
+        verify(!b.visible && !b.hasAny);
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Fix retry", "fin", [], "fin", tc.answered(2)));
+        tryVerify(() => b.visible && b.rows.length === 1);
+        b.flyout = false;
+        verify(!b.visible && !b._details);
+        verify(!AppController.setMrThreadsForTest("gitlab", tc.url482, "Fix retry", "fin", [], "fin", "<html>502</html>"));
+        compare(b.liveCount, 1, "failed sync retains a waiting review");
+        verify(b.hasAny && !b._details);
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Fix retry", "fin", [], "fin", tc.iReplied(2)));
+        compare(b.liveCount, 0);
+        verify(b.hasAny && !b._details);
+        AppController.setWaitsClockForTest(new Date(now.getTime() + 5000));
+        compare(b.liveCount, 0);
+        verify(b.hasAny && !b._details);
+        b.flyout = true;
+        tryVerify(() => b.visible && b.rows.length === 0 && b.gone.length === 1);
+        compare(b.gone[0].url, tc.url482);
+        b.flyout = false;
+        verify(AppController.returnMrWait(tc.url482));
+        compare(b.liveCount, 1);
+        verify(b.hasAny && !b._details);
+        verify(AppController.snoozeMrWait(tc.url482, {}));
+        compare(b.liveCount, 0);
+        verify(!b.hasAny && !b._details);
+        AppController.undo();
+        compare(b.liveCount, 1);
+        b.flyout = true;
+        tryVerify(() => b.visible && b.rows.length === 1 && b.rows[0].returned);
+        now.setDate(now.getDate() + 1);
+        AppController.setWaitsClockForTest(now);
+        tryVerify(() => !b.hasAny && !b.visible && !b._details);
+        compare(b.liveCount, 0);
     }
 
     function test_rows_oldest_first_with_reason_and_age() {
@@ -79,21 +165,35 @@ TestCase {
         }
         const b = make();
         tryVerify(() => b.rows.length === 2, 1000);
+        const badge = createTemporaryQmlObject('import TodoCpp; SidebarWaits { inPopover: true; visible: false }', host);
+        compare(badge.liveCount, 2);
+        verify(!badge._details);
         verify(b.rows[0].taskId !== b.rows[1].taskId);
         verify(b.source(b.rows[0]) !== b.source(b.rows[1]));
         compare(b.rows[0].threads[0].last, "103");
         const home = AppController.activeProfileId;
         compare(b.rows[0].profileId, home);
+        tryVerify(() => !!row(b, 0));
+        mouseClick(findChild(row(b, 0), "sidebar-wait-open"), 16, 8, Qt.RightButton);
+        const menu = findChild(b, "sidebar-wait-menu");
+        verify(!!menu);
+        tryCompare(menu, "opened", true);
+        const original = menu.target;
         const spare = AppController.createProfile("queue isolation");
         try {
             verify(!!spare);
+            tryCompare(menu, "visible", false);
+            verify(!b.snoozeRow(original, 0, true), "the previous profile's menu can no longer snooze");
             compare(b.rows.length, 0);
+            compare(badge.liveCount, 0);
+            verify(!badge.hasAny);
             compare(AppController.mrWaitsGoneToday().length, 0);
         } finally {
             AppController.activeProfileId = home;
             if (spare) AppController.deleteProfile(spare);
         }
         compare(b.rows.length, 2);
+        compare(badge.liveCount, 2);
     }
 
     function test_preview_and_menu_keep_the_project_when_another_request_disappears() {

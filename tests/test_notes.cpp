@@ -10,6 +10,7 @@
 #include "AppController.h"
 #include "Models.h"
 
+#include "markdown/MdParser.h"
 #include "notes/NoteChain.h"
 #include "notes/NoteLinks.h"
 
@@ -215,6 +216,25 @@ TEST(NoteLinks, BacklinksGroupByTargetWithResolution) {
   const QVariantMap ghost = bl.at(2).toMap();
   EXPECT_EQ(ghost.value("target").toString(), QString("Ghost"));
   EXPECT_FALSE(ghost.value("resolved").toBool());  // no such heading
+}
+
+TEST(NoteLinks, WikiAndIssueKeysKeepTheirOrderAndSkipCodeWithAnExistingParse) {
+  const QString body = QStringLiteral(
+      "\U0001f600 APP-1 [[APP-2|label]] #APP-1 • [APP-3](https://example.test/) `APP-4`\r\n"
+      "\r\n```log\r\n#APP-5 [[APP-6]]\r\n```\r\n\r\n- [ ] verify [[APP-7]]");
+  const QStringList expected{QStringLiteral("APP-1"), QStringLiteral("APP-2"), QStringLiteral("APP-7")};
+  EXPECT_EQ(heap::notes::taskReferences(body), expected);
+  EXPECT_EQ(heap::notes::taskReferences(body, heap::md::parse(body)), expected);
+  EXPECT_EQ(heap::notes::markLinkedChecklists(body, {QStringLiteral("APP-7")}, true), QString(body).replace("[ ]", "[x]"));
+}
+
+TEST(NoteLinks, EscapedWikiOffsetsStayInTheOriginalSourceBesideBareKeys) {
+  const QString body = QStringLiteral("See [[R&D\\#v2|label]] then #APP-8, APP-9 and `#APP-8`.");
+  const QStringList expected{QStringLiteral("R&D\\#v2"), QStringLiteral("APP-8"), QStringLiteral("APP-9")};
+  EXPECT_EQ(heap::notes::taskReferences(body), expected);
+  EXPECT_EQ(heap::notes::taskReferences(body, heap::md::parse(body)), expected);
+  const auto mapped = heap::notes::remapTaskLinks(body, {{QStringLiteral("APP-8"), QStringLiteral("APP-10")}});
+  EXPECT_EQ(mapped, QStringLiteral("See [[R&D\\#v2|label]] then #APP-10, APP-9 and `#APP-8`."));
 }
 
 TEST(NoteLinks, HeadingOffsetFindsCaseInsensitive) {

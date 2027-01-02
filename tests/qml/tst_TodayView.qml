@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Shapes
 import QtTest
 import TodoCpp
+import "../../qml/DayPlanRows.js" as DayPlanRows
 
 TestCase {
     id: tc
@@ -162,6 +163,36 @@ TestCase {
         compare(findChild(v, "today-facts").text, I18n.count(1, "today.n.allDay"));
     }
 
+    function test_overlap_titles_follow_day_order_and_not_ticket_identity() {
+        const day = tc.probeDay();
+        for (const [title, hour, minute, estimate] of [["deploy", 9, 0, 90], ["first", 9, 15, 60],
+                                                     ["second", 9, 15, 60], ["task", 10, 0, 45], ["next", 10, 15, 45]]) {
+            const d = AppController.newTaskDraft("todo");
+            d._isNew = true;
+            d.title = title;
+            d.scheduledAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, minute);
+            d.scheduledHasTime = true;
+            d.estimateMinutes = estimate;
+            AppController.saveTask(d);
+            tc.tasks.push(d.id);
+        }
+        const blocks = AppController.todayData(day, false).blocks;
+        compare(blocks.length, 5);
+        // Equal starts and durations keep the order of the loaded profile.
+        const first = blocks[1].title, second = blocks[2].title;
+        compare(DayPlanRows.overlapTitles(blocks[0], blocks), [first, second, "task", "next"]);
+        compare(DayPlanRows.overlapTitles(blocks[1], blocks), ["deploy", second, "task"]);
+        compare(DayPlanRows.overlapTitles(blocks[2], blocks), ["deploy", first, "task"]);
+        compare(DayPlanRows.overlapTitles(blocks[3], blocks), ["deploy", first, second, "next"]);
+        compare(DayPlanRows.overlapTitles(blocks[4], blocks), ["deploy", "task"]);
+        const duplicateIds = [
+            {blockIndex: 0, id: "DEV-1", start: 9, end: 12, busy: true, conflict: true, title: "work"},
+            {blockIndex: 1, id: "DEV-1", start: 9, end: 13, busy: true, conflict: true, title: "personal"},
+            {blockIndex: 2, id: "other", start: 9, end: 10, busy: false, conflict: false, title: "optional"}
+        ];
+        compare(DayPlanRows.overlapTitles(duplicateIds[0], duplicateIds), ["personal"]);
+    }
+
     function test_the_day_shows_blocks_free_time_and_facts() {
         const day = tc.probeDay();
         AppController.selectedDate = day;
@@ -187,6 +218,59 @@ TestCase {
         const rule = findChild(v, "today-free-rule");
         verify(rule !== null, "no rule beside the free window");
         compare(rule.data[0].strokeStyle, ShapePath.DashLine);
+    }
+
+    function test_clock_and_new_tasks_keep_the_plan_in_source_order() {
+        AppController.selectedDate = AppController.today;
+        const view = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const hour = view.nowHour;
+        const tasks = [];
+        for (let i = 0; i < 6; ++i) tasks.push({id: "untimed-" + i, title: "Day " + i});
+        const show = withClock => {
+            view._cachedDayData = {
+                blocks: [], dayOnly: tasks.slice(), workday: true, workEnd: 24,
+                fromHour: withClock ? 0 : hour + 0.1, toHour: 24,
+                free: [{start: 0, end: 24}]
+            };
+            compare(view.rows.some(row => row.kind === "now"), withClock);
+            compare(view.rows.filter(row => row.kind === "task").map(row => row.block.id),
+                    tasks.map(task => task.id));
+        };
+        show(false);
+        show(true);
+        tasks.push({id: "new", title: "Added today"});
+        show(true);
+        show(false);
+    }
+
+    function test_equal_time_blocks_and_someday_reminders_keep_their_order() {
+        AppController.selectedDate = AppController.today;
+        const view = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const blocks = [];
+        const reminders = [{id: "alarm", title: "Alarm", start: 9}];
+        for (let i = 0; i < 8; ++i) {
+            blocks.push({kind: "task", id: "slot-" + i, title: "Slot " + i, start: 9, end: 10});
+            reminders.push({id: "later-" + i, title: "Later " + i, someday: true});
+        }
+        view._cachedDayData = {blocks: blocks, reminders: reminders, workday: true, workEnd: 18,
+                               fromHour: 0, toHour: 24, free: [{start: 10, end: 18}]};
+        const shown = view.rows.filter(row => row.kind === "task").map(row => row.block);
+        compare(shown.map(b => b.id), blocks.concat(reminders).map(b => b.id));
+        compare(shown.filter(b => b.somedayFirst).map(b => b.id), ["later-0"]);
+        verify(!reminders[1].somedayFirst);
+    }
+
+    function test_large_plan_preserves_equal_slots_when_filling_a_gap() {
+        const timed = [];
+        for (let i = 0; i < 5000; ++i)
+            timed.push({kind: "task", start: 10, block: {id: i}});
+        DayPlanRows.addGaps(timed, [{start: 9, end: 10}], true, 9.5);
+        timed.push({kind: "now", start: 9.5});
+        const rows = [{kind: "allday", start: -1}];
+        DayPlanRows.appendTimed(rows, timed);
+        compare(rows.length, 5003);
+        compare(rows.slice(0, 3).map(row => row.kind), ["allday", "now", "free"]);
+        verify(rows.slice(3).every((row, i) => row.block.id === i));
     }
 
     function test_exact_quarter_hour_left_is_a_real_slot() {
@@ -340,6 +424,36 @@ TestCase {
         spy.target = v;
         v.personAddRequested();
         compare(spy.count, 1);
+    }
+
+    function test_today_contact_menu_is_created_only_for_the_focused_person() {
+        const person = AppController.newPersonDraft();
+        person.name = "Today keyboard contact";
+        person.id = AppController.suggestPersonId(person.name);
+        person.question = "Can we release?";
+        verify(AppController.savePerson(person));
+        try {
+            const view = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1300; height: 800 }', host);
+            view._cachedDayData = Object.assign({}, view.dayData, { people: [AppController.personById(person.id)] });
+            findChild(view, "today-people").open = true;
+            const link = findChild(view, "today-person-open");
+            verify(!!link);
+            link.forceActiveFocus();
+            tryVerify(() => link.activeFocus);
+            verify(!findChild(view, "person-menu"));
+            compare(view.meetingMenu.popup, null);
+            keyClick(Qt.Key_F10, Qt.ShiftModifier);
+            const menu = findChild(view, "person-menu");
+            verify(!!menu);
+            tryCompare(menu, "opened", true);
+            compare(menu.person.id, person.id);
+            compare(view.meetingMenu.popup, null);
+            verify(view.cardMenuOpen);
+            keyClick(Qt.Key_Escape);
+            tryCompare(view, "cardMenuOpen", false);
+        } finally {
+            AppController.deletePerson(person.id);
+        }
     }
 
     function test_people_tells_me_when_i_owe_a_reply_and_preserves_literal_questions() {

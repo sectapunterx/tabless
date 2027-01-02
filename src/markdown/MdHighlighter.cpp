@@ -1,5 +1,6 @@
 #include "CodeHighlighter.h"
 
+#include "diag/Trace.h"
 #include "markdown/LogSyntax.h"
 #include "markdown/MdHighlighter.h"
 #include "markdown/MdMath.h"
@@ -7,6 +8,7 @@
 #include "markdown/TableText.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QCache>
 #include <QElapsedTimer>
 #include <QFontInfo>
 #include <QFontMetricsF>
@@ -14,6 +16,7 @@
 #include <QMutex>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -137,6 +140,8 @@ class BlockMeta : public QTextBlockUserData {
   bool wasRevealed = false;
   bool hasCollapsibleMarkup = false;
   bool listContext = false;
+  bool delimitedFence = false;
+  bool logFence = false;
 };
 
 const BlockMeta* blockMetaOf(const QTextBlock& block) {
@@ -318,6 +323,7 @@ void MdHighlighter::ensureDocumentConnected() {
     disconnect(m_layoutSizeWatch);
     m_layoutUndo.clear();
     m_layoutRedo.clear();
+    m_fenceEnds.clear();
     m_watchedDoc = doc;
     m_lastDocSize = QSizeF();
     if(doc != nullptr) {
@@ -332,6 +338,7 @@ void MdHighlighter::ensureDocumentConnected() {
         if(m_applyingLook || m_inRevealMoved) {
           return;
         }
+        m_fenceEnds.clear();
         if(!doc->isRedoAvailable()) {
           m_layoutRedo.clear();
         }
@@ -358,6 +365,38 @@ void MdHighlighter::layoutSizeChanged(const QSizeF& size) {
   }
 }
 
+bool MdHighlighter::loadLargeSource(QObject* editor, const QString& text) {
+  QTextDocument* doc = document();
+  if(text.size() < 4096 || !doc || !m_livePreview || metric("leading") <= 0 || m_applyingLook || !m_target ||
+     m_target->parent() != editor || m_target->textDocument() != doc || doc->signalsBlocked()) {
+    return false;
+  }
+
+  // setPlainText starts with Qt's default line height and width. A later
+  // change to every paragraph then measures and shapes the entire note
+  // a second time. Seed the prose format in the same edit as the text.
+  // Headings, tables and fences still receive their own block look.
+  m_layoutUndo.clear();
+  m_layoutRedo.clear();
+  m_lookAllDirty = true;
+  const bool undo = doc->isUndoRedoEnabled();
+  doc->setUndoRedoEnabled(false);
+  QTextBlockFormat prose;
+  prose.setLineHeight(std::round(bodyPx() * metric("leading")), QTextBlockFormat::FixedHeight);
+  prose.setRightMargin(std::max<qreal>(0, metric("proseRight")));
+
+  QTextCursor cursor(doc);
+  cursor.beginEditBlock();
+  cursor.select(QTextCursor::Document);
+  cursor.removeSelectedText();
+  cursor.setBlockFormat(prose);
+  cursor.setBlockCharFormat(QTextCharFormat());
+  cursor.insertText(text, QTextCharFormat());
+  cursor.endEditBlock();
+  doc->setUndoRedoEnabled(undo);
+  return true;
+}
+
 void MdHighlighter::passLayoutHistory(bool redo) {
   QTextDocument* doc = document();
   if(doc == nullptr || m_applyingLook) {
@@ -380,6 +419,29 @@ void MdHighlighter::passLayoutHistory(bool redo) {
   }
 }
 
+namespace {
+constexpr int kBulkHighlightBlocks = 128;
+}
+
+void MdHighlighter::rehighlight() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+  // Reformatting every decorated line otherwise invalidates the layout
+  // repeatedly, even inside QSyntaxHighlighter's single edit block. Leave
+  // another caller's layout suspension intact.
+  if(auto* doc = document(); doc && doc->blockCount() >= kBulkHighlightBlocks && doc->isLayoutEnabled()) {
+    doc->setLayoutEnabled(false);
+    const auto restore = qScopeGuard([owner = QPointer<QTextDocument>(doc)] {
+      if(owner) {
+        owner->setLayoutEnabled(true);
+      }
+    });
+    QSyntaxHighlighter::rehighlight();
+    return;
+  }
+#endif
+  QSyntaxHighlighter::rehighlight();
+}
+
 void MdHighlighter::setTarget(QQuickTextDocument* target) {
   if(m_target == target) {
     return;
@@ -395,6 +457,11 @@ void MdHighlighter::setTarget(QQuickTextDocument* target) {
   ensureDocumentConnected();
   // Sizes measured from the document's font (`code`, captions) come now.
   rebuildFormats();
+  // Attaching to preloaded text normally queues a full, unbatched pass
+  // inside Qt. An explicit pass consumes that pending work as well.
+  if(document() && document()->blockCount() >= kBulkHighlightBlocks) {
+    rehighlight();
+  }
   bumpDocumentRevision();
   emit targetChanged();
 }
@@ -503,10 +570,24 @@ void MdHighlighter::setMetrics(const QVariantMap& metrics) {
   if(m_metrics == metrics) {
     return;
   }
+  // A column resize or an image finishing its load affects paragraph layout
+  // only. Re-parsing the whole buffer here would also repeat syntax work on
+  // every intermediate width while a pane is opening or being resized.
+  const auto changed = [this, &metrics](const char* key) {
+    return metrics.value(QLatin1String(key)).toReal() != metric(key);
+  };
+  const bool bodyChanged = changed("body");
+  const bool charactersChanged = bodyChanged || changed("ticketScale") || changed("ticketChrome") || changed("codePad");
   m_metrics = metrics;
   m_lookAllDirty = true;
-  rebuildFormats();
-  rehighlight();
+  if(bodyChanged) {
+    rebuildFormats();
+  }
+  if(charactersChanged) {
+    rehighlight();
+  } else {
+    scheduleBlockLook();
+  }
   emit metricsChanged();
 }
 
@@ -575,9 +656,35 @@ MdHighlighter::ListIndent MdHighlighter::listIndent(const QString& line) const {
   return listIndentFor(line, listMarkerRx().match(line), bodyFont(), bodyPx());
 }
 
+namespace {
+
+// Decorations and caret movements record ordinary code block boundaries. The
+// index is cleared on text changes. A table fence deliberately has no entry
+// because moving the caret inside it reveals every source row.
+QMap<int, int>::const_iterator containingFence(const QMap<int, int>& ends, int position) {
+  auto it = ends.upperBound(position);
+  if(it != ends.cbegin()) {
+    --it;
+    if(*it < 0 || position <= *it) {
+      return it;
+    }
+  }
+  return ends.cend();
+}
+
+}  // namespace
+
 QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block) const {
   // A table is drawn as one grid and a fence as one box: the caret on any of
   // their lines shows all of their source.
+  const bool steadyFence = m_textSteady && block.isValid() && (block.userState() == InFence || block.previous().userState() == InFence);
+  if(steadyFence && !m_fenceEnds.isEmpty()) {
+    const auto it = containingFence(m_fenceEnds, block.position());
+    if(it != m_fenceEnds.cend()) {
+      const auto* doc = block.document();
+      return {doc->findBlock(it.key()), *it < 0 ? doc->lastBlock() : doc->findBlock(*it)};
+    }
+  }
   const auto isTable = [](const QTextBlock& b) {
     if(!b.isValid()) {
       return false;
@@ -585,7 +692,10 @@ QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block)
     const QString text = b.text();
     return text.contains(QLatin1Char('|')) && tableRowRx().match(text).hasMatch();
   };
-  if(isTable(block)) {
+  // Before the first decoration pass a log record such as "| INFO | 42 |"
+  // still belongs to the surrounding fence, not an inline Markdown table.
+  const auto* meta = steadyFence ? blockMetaOf(block) : nullptr;
+  if((meta == nullptr || !meta->logFence) && isTable(block)) {
     // Every row of a table asks this, so the walk over the table is kept:
     // a walk a row made a pass over a 200-row table 40 000 matches (E2-1).
     // It holds while the text does - an edit opens a new revision - and
@@ -630,12 +740,16 @@ QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block)
                      !inFence(block.previous());
   if(inFence(block) || inFence(block.previous()) || opens) {
     QTextBlock first = block;
-    while(inFence(first.previous())) {
-      first = first.previous();
+    for(QTextBlock prev = first.previous(); inFence(prev); prev = prev.previous()) {
+      first = prev;
     }
     QTextBlock last = block;
-    while(inFence(last) && last.next().isValid()) {
-      last = last.next();
+    while(inFence(last)) {
+      const QTextBlock next = last.next();
+      if(!next.isValid()) {
+        break;
+      }
+      last = next;
     }
     return {first, last};
   }
@@ -690,12 +804,32 @@ void MdHighlighter::revealMoved(int oldStart, int oldEnd) {
     const QTextLayout* tl = b.layout();
     return (tl != nullptr && tl->lineCount() > 0) ? tl->boundingRect().height() : -1.0;
   };
+  // Ctrl+V moves the caret before the queued viewport pass. Reuse the
+  // bounds we just walked for the marker checks and the next viewport.
+  // Never infer an end from a partial highlighting pass, or skip the
+  // body of a CSV/TSV fence: its individual rows change on reveal.
+  const auto endpoint = [&](int pos) {
+    const auto unit = revealUnit(doc->findBlock(pos));
+    const auto& [first, last] = unit;
+    if(first != last && first.userState() == InFence && last.userState() == Normal && !m_fenceEnds.contains(first.position())) {
+      const auto* meta = blockMetaOf(first);
+      if(meta != nullptr && meta->logFence && !meta->delimitedFence) {
+        const auto start = fenceRx().match(first.text());
+        const auto end = fenceRx().match(last.text());
+        if(start.hasMatch() && isLogLanguage(start.captured(2)) && end.hasMatch() && end.captured(2).isEmpty()) {
+          m_fenceEnds.insert(first.position(), last.position());
+        }
+      }
+    }
+    return unit;
+  };
   const auto refresh = [&](int a, int b) {
-    if(a < 0) {
+    if(a < 0 || a >= doc->characterCount()) {
       return;
     }
-    QTextBlock block = revealUnit(doc->findBlock(a)).first;
-    const QTextBlock last = revealUnit(doc->findBlock(b)).second;
+    const auto left = endpoint(a);
+    QTextBlock block = left.first;
+    const QTextBlock last = a == b ? left.second : endpoint(std::min(b, doc->characterCount() - 1)).second;
     while(block.isValid()) {
       // Only re-highlight blocks whose visible/hidden markup look actually changes:
       // moving the caret within a line or across plain prose touches nothing.
@@ -721,6 +855,15 @@ void MdHighlighter::revealMoved(int oldStart, int oldEnd) {
       }
       if(block == last) {
         break;
+      }
+      // Only the two fence markers can change. Jump over the body instead
+      // of visiting every log line twice per caret movement.
+      if(block.userState() == InFence && block.previous().userState() != InFence) {
+        const auto end = m_fenceEnds.constFind(block.position());
+        if(end != m_fenceEnds.cend() && *end > block.position() && *end <= last.position()) {
+          block = doc->findBlock(*end);
+          continue;
+        }
       }
       block = block.next();
     }
@@ -1221,7 +1364,8 @@ void appendBlockRangeDecorations(QVariantList* out,
                                  QTextBlock first,
                                  const std::function<bool(const QTextBlock&)>& pastEnd,
                                  const QVariantMap& ticketTitles,
-                                 QSet<int>* emittedTables) {
+                                 QSet<int>* emittedTables,
+                                 QMap<int, int>& fenceEnds) {
   if(!first.isValid()) {
     return;
   }
@@ -1253,26 +1397,37 @@ void appendBlockRangeDecorations(QVariantList* out,
     // Fenced code: one box from the opening fence to the closing one.
     if(mayBeFenceLine(line)) {
       if(const auto f = fenceRx().match(line); f.hasMatch()) {
-        QTextBlock cur = b.next();
+        const QString language = f.captured(2);
+        const bool delimited = !separatorForLanguage(language, QStringLiteral("a,b")).isNull();
         QTextBlock last = b;
         QStringList body;
         bool closed = false;
-        while(cur.isValid()) {
-          const QString cl = cur.text();
-          if(mayBeFenceLine(cl)) {
-            if(const auto cf = fenceRx().match(cl); cf.hasMatch() && cf.captured(2).isEmpty()) {
-              closed = true;
-              last = cur;
-              break;
+        if(const auto saved = fenceEnds.constFind(lineStart); saved != fenceEnds.cend()) {
+          closed = *saved >= 0;
+          last = closed ? b.document()->findBlock(*saved) : b.document()->lastBlock();
+        } else {
+          // A log can span thousands of lines. Only delimited tables need
+          // their contents to draw a viewport, ordinary code needs the box.
+          for(QTextBlock cur = b.next(); cur.isValid(); cur = cur.next()) {
+            last = cur;
+            const QString cl = cur.text();
+            if(mayBeFenceLine(cl)) {
+              if(const auto cf = fenceRx().match(cl); cf.hasMatch() && cf.captured(2).isEmpty()) {
+                closed = true;
+                break;
+              }
+            }
+            if(delimited) {
+              body << cl;
             }
           }
-          body << cl;
-          last = cur;
-          cur = cur.next();
+          if(!delimited) {
+            fenceEnds.insert(lineStart, closed ? last.position() : -1);
+          }
         }
-        const int lastEnd = last.position() + static_cast<int>(last.text().size());
+        const int lastEnd = last.position() + last.length() - 1;
         const QString joined = body.join(QLatin1Char('\n'));
-        if(const QChar sep = separatorForLanguage(f.captured(2), joined); closed && !sep.isNull() && !body.isEmpty()) {
+        if(const QChar sep = separatorForLanguage(language, joined); closed && !sep.isNull() && !body.isEmpty()) {
           QVariantList rows;
           bool quoted = false;
           QString record;
@@ -1300,14 +1455,17 @@ void appendBlockRangeDecorations(QVariantList* out,
           b = last.next();
           continue;
         }
-        out->append(QVariantMap{{"kind", "code"},
-                                {"start", lineStart},
-                                {"end", lastEnd},
-                                {"bodyAt", b.next().isValid() ? b.next().position() : lineEndPos},
-                                {"language", f.captured(2)},
-                                {"closed", closed},
-                                {"fenced", true},
-                                {"code", joined}});
+        QVariantMap code{{"kind", "code"},
+                         {"start", lineStart},
+                         {"end", lastEnd},
+                         {"bodyAt", b.next().isValid() ? b.next().position() : lineEndPos},
+                         {"language", language},
+                         {"closed", closed},
+                         {"fenced", true}};
+        if(delimited) {
+          code.insert(QStringLiteral("code"), joined);
+        }
+        out->append(code);
         b = last.next();
         continue;
       }
@@ -1579,9 +1737,12 @@ void appendBlockRangeDecorations(QVariantList* out,
   }
 }
 
-QTextBlock stepBackToMultiLineOpen(QTextBlock first) {
+QTextBlock stepBackToMultiLineOpen(QTextBlock first, const QMap<int, int>& fenceEnds) {
   if(!first.isValid()) {
     return first;
+  }
+  if(const auto opening = containingFence(fenceEnds, first.position()); opening != fenceEnds.cend()) {
+    return first.document()->findBlock(opening.key());
   }
   while(first.previous().isValid() && first.previous().userState() == 5 /* InTable */) {
     first = first.previous();
@@ -1636,7 +1797,7 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
   // height. A dense 200-line checklist still has hundreds of decorations.
   const qreal height = layout != nullptr ? layout->documentSize().height() : 0;
   if(viewportHeight <= 0.0 || (height > 0.0 && height <= viewportHeight)) {
-    appendBlockRangeDecorations(&out, doc->begin(), nullptr, m_ticketTitles, &emittedTables);
+    appendBlockRangeDecorations(&out, doc->begin(), nullptr, m_ticketTitles, &emittedTables, m_fenceEnds);
     return out;
   }
 
@@ -1645,7 +1806,7 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
     const QTextBlock anchor = m_revealStart >= 0 ? doc->findBlock(m_revealStart) : doc->begin();
     const int startNum = std::max(0, (anchor.isValid() ? anchor.blockNumber() : 0) - 60);
     const int stopNum = startNum + 120;
-    const QTextBlock first = stepBackToMultiLineOpen(doc->findBlockByNumber(startNum));
+    const QTextBlock first = stepBackToMultiLineOpen(doc->findBlockByNumber(startNum), m_fenceEnds);
     appendBlockRangeDecorations(
         &out,
         first,
@@ -1653,7 +1814,8 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
           return b.blockNumber() > stopNum;
         },
         m_ticketTitles,
-        &emittedTables);
+        &emittedTables,
+        m_fenceEnds);
   } else {
     const qreal top = std::max<qreal>(0.0, viewportY);
     const qreal bottom = std::max(top + 1.0, viewportY + viewportHeight);
@@ -1665,7 +1827,7 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
     while(first.previous().isValid() && layout->blockBoundingRect(first.previous()).bottom() >= top) {
       first = first.previous();
     }
-    first = stepBackToMultiLineOpen(first);
+    first = stepBackToMultiLineOpen(first, m_fenceEnds);
     const int firstNum = first.blockNumber();
     appendBlockRangeDecorations(
         &out,
@@ -1674,7 +1836,8 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
           return b.blockNumber() > firstNum && layout->blockBoundingRect(b).top() > bottom;
         },
         m_ticketTitles,
-        &emittedTables);
+        &emittedTables,
+        m_fenceEnds);
   }
 
   if(!extraPositions.isEmpty()) {
@@ -1705,43 +1868,72 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
             return b.blockNumber() > headerNum;
           },
           m_ticketTitles,
-          &emittedTables);
+          &emittedTables,
+          m_fenceEnds);
     }
   }
   return out;
 }
 
+QString MdHighlighter::fencedCode(int start) const {
+  QTextDocument* doc = document();
+  const auto closing = m_fenceEnds.constFind(start);
+  if(doc == nullptr || doc != m_watchedDoc || closing == m_fenceEnds.cend()) {
+    return {};
+  }
+  const QTextBlock first = doc->findBlock(start).next();
+  const int end = *closing < 0 ? doc->characterCount() - 1 : *closing - 1;
+  if(!first.isValid() || end <= first.position()) {
+    return {};
+  }
+  QTextCursor cursor(doc);
+  cursor.setPosition(first.position());
+  cursor.setPosition(end, QTextCursor::KeepAnchor);
+  return cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+}
+
 QString MdHighlighter::cellHtml(const QString& cell, QStringList* plainOut) {
-  // decorations() runs on every keystroke and a pasted spec table is a
-  // formula a cell: kept by the cell's text, a keystroke elsewhere
-  // typesets nothing again (review 2026-10-19). Bounded: cleared when full.
+  // Keep the formulas touched on every keystroke warm. A row pasted from a
+  // log can dwarf a whole spec table, especially after HTML escaping.
   struct Typeset {
     QString html;
     QString plain;
   };
 
+  constexpr qsizetype budget = 1024 * 1024LL;
+  constexpr qsizetype minCost = budget / 4096;                 // also bound the number of short cells
+  constexpr qsizetype overhead = 128;                          // estimate for the node and three QStrings
+  constexpr qsizetype maxUnits = (budget / 8 - overhead) / 2;  // UTF-16 units in one entry
+  if(cell.size() > maxUnits) {
+    return cellHtmlUncached(cell, plainOut);
+  }
+
   static QMutex cacheLock;
-  static QHash<QString, Typeset> cache;
+  static QCache<QString, Typeset> cache(budget);
   {
     const QMutexLocker lock(&cacheLock);
-    if(const auto it = cache.constFind(cell); it != cache.constEnd()) {
+    if(const auto* hit = cache.object(cell)) {
       if(plainOut != nullptr) {
-        *plainOut << it->plain;
+        *plainOut << hit->plain;
       }
-      return it->html;
+      return hit->html;
     }
   }
+  // Own the key, even if the caller supplied a borrowed or over-reserved
+  // string. Render outside the lock and charge the actual output buffers.
+  const QString key(cell.constData(), cell.size());
   QStringList plainOne;
-  const QString html = cellHtmlUncached(cell, &plainOne);
-  {
+  const QString html = cellHtmlUncached(key, &plainOne);
+  const QString plain = plainOne.value(0);
+  const qsizetype htmlUnits = std::max(html.size(), html.capacity());
+  const qsizetype plainUnits = std::max(plain.size(), plain.capacity());
+  if(htmlUnits <= maxUnits - key.size() && plainUnits <= maxUnits - key.size() - htmlUnits) {
+    const qsizetype cost = std::max(minCost, overhead + 2 * (key.size() + htmlUnits + plainUnits));
     const QMutexLocker lock(&cacheLock);
-    if(cache.size() >= 4096) {
-      cache.clear();
-    }
-    cache.insert(cell, Typeset{html, plainOne.value(0)});
+    cache.insert(key, new Typeset{html, plain}, cost);
   }
   if(plainOut != nullptr) {
-    *plainOut << plainOne.value(0);
+    *plainOut << plain;
   }
   return html;
 }
@@ -2246,6 +2438,7 @@ void MdHighlighter::rebuildFormats() {
   m_codeString.setForeground(colorAt(m_palette, "string", QColor(0x9C, 0xC4, 0x8B)));
   m_codeComment = m_code;
   m_codeComment.setForeground(colorAt(m_palette, "comment", dim));
+  m_logMuted = m_codeComment;
   m_codeComment.setFontItalic(true);
   m_codeNumber = m_code;
   m_codeNumber.setForeground(colorAt(m_palette, "number", QColor(0xD8, 0xC2, 0x77)));
@@ -2254,10 +2447,19 @@ void MdHighlighter::rebuildFormats() {
   m_codeType.setFontWeight(quiet ? QFont::Normal : QFont::DemiBold);
   m_codeBuiltin = m_code;
   m_codeBuiltin.setForeground(colorAt(m_palette, "builtin", QColor(0xC0, 0x7A, 0xCF)));
-  m_logError = m_code;
+  // Log fields are literal values. Skip optional font substitutions (notably
+  // programming ligatures) for these spans. Qt retains shaping where the
+  // writing system requires it. Other code and prose keep their font settings.
+  m_logText = m_code;
+  m_logPath = m_codeType;
+  m_logString = m_codeString;
+  for(auto* format : {&m_logText, &m_logPath, &m_logString, &m_logMuted}) {
+    format->setFontStyleStrategy(QFont::PreferNoShaping);
+  }
+  m_logError = m_logText;
   m_logError.setForeground(colorAt(m_palette, "error", QColor(0xE5, 0x53, 0x4B)));
   m_logError.setFontWeight(QFont::DemiBold);
-  m_logWarn = m_code;
+  m_logWarn = m_logText;
   m_logWarn.setForeground(colorAt(m_palette, "warn", QColor(0xD8, 0xA7, 0x3A)));
   m_logWarn.setFontWeight(QFont::DemiBold);
 
@@ -2272,11 +2474,6 @@ void MdHighlighter::rebuildFormats() {
 }
 
 namespace {
-
-QString fenceLanguageOf(const QTextBlock& block) {
-  const auto* meta = blockMetaOf(block);
-  return meta != nullptr ? meta->fenceLanguage : QString();
-}
 
 // Which line-comment marker a fence's language actually uses. An unknown or
 // absent language keeps the permissive union of all three, which is what every
@@ -2364,18 +2561,20 @@ const QRegularExpression& commentRxFor(const QString& language) {
 
 }  // namespace
 
-void MdHighlighter::highlightCodeLine(const QString& text, const QString& language) {
-  setFormat(0, static_cast<int>(text.size()), m_code);
+void MdHighlighter::highlightCodeLine(const QString& text, const QString& language, bool logFence) {
   if(text.isEmpty()) {
     return;
   }
   // A log (APP-315): its level, time, paths and quotes, as the drawn note
   // has them (LogSyntax).
-  if(isLogLanguage(language)) {
-    QTextCharFormat muted = m_codeComment;
-    muted.setFontItalic(false);
+  if(logFence) {
+    // Log spans are sorted and disjoint. Paint each character only once.
+    int next = 0;
     for(const LogSpan& s : logSpans(text)) {
-      const QTextCharFormat* f = &m_codeString;
+      if(s.start > next) {
+        setFormat(next, s.start - next, m_logText);
+      }
+      const QTextCharFormat* f = &m_logString;
       switch(s.kind) {
         case LogKind::Error:
           f = &m_logError;
@@ -2385,18 +2584,23 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
           break;
         case LogKind::Quiet:
         case LogKind::Time:
-          f = &muted;
+          f = &m_logMuted;
           break;
         case LogKind::Path:
-          f = &m_codeType;
+          f = &m_logPath;
           break;
         case LogKind::Quoted:
           break;
       }
       setFormat(s.start, s.length, *f);
+      next = s.start + s.length;
+    }
+    if(next < text.size()) {
+      setFormat(next, static_cast<int>(text.size()) - next, m_logText);
     }
     return;
   }
+  setFormat(0, static_cast<int>(text.size()), m_code);
 
   // A language the docs viewer knows ("java", "sql", "yaml", …): its own
   // rules (CodeHighlighter), so a snippet in a note or a ticket's
@@ -2571,6 +2775,7 @@ void MdHighlighter::applyBlockLook() {
   if(doc->isRedoAvailable()) {
     return;
   }
+  const heap::trace::Span layoutTime(heap::trace::Step::MarkdownLayout, doc->blockCount());
 
   struct Look {
     bool fixed = false;
@@ -2607,15 +2812,14 @@ void MdHighlighter::applyBlockLook() {
     }
     const int state = b.userState();
     const int prev = b.previous().isValid() ? b.previous().userState() : static_cast<int>(Normal);
-    const QString t = b.text();
     if(state == InFrontmatter || prev == InFrontmatter) {
       return look;
     }
     look.fixed = true;
     look.height = lineHeight;
     if(state == InFence || prev == InFence) {
-      const QString language = fenceLanguageOf(state == InFence ? b : b.previous());
-      if(!separatorForLanguage(language, QStringLiteral("a,b")).isNull()) {
+      const auto* meta = blockMetaOf(state == InFence ? b : b.previous());
+      if(meta != nullptr && meta->delimitedFence) {
         look.fixed = false;
       }
       return look;
@@ -2623,6 +2827,7 @@ void MdHighlighter::applyBlockLook() {
     if(state == InMathBlock || prev == InMathBlock || state == InIndentedCode) {
       return look;
     }
+    const QString t = b.text();
     qsizetype k = 0;
     while(k < t.size() && t.at(k).isSpace()) {
       ++k;
@@ -3047,8 +3252,10 @@ void MdHighlighter::highlightBlock(const QString& text) {
     setCurrentBlockUserData(meta);
   }
   const BlockMeta* prevMeta = blockMetaOf(curBlock.previous());
-  const bool isBlank = text.trimmed().isEmpty();
+  const bool isBlank = QStringView(text).trimmed().isEmpty();
   meta->fenceLanguage.clear();
+  meta->delimitedFence = false;
+  meta->logFence = false;
   meta->calloutKind.clear();
   meta->hasTableRowLook = false;
   meta->tableRowHidden = false;
@@ -3104,7 +3311,7 @@ void MdHighlighter::highlightBlock(const QString& text) {
   if(previous == InFence) {
     meta->listContext = false;
     meta->lastTableLayoutSig.clear();
-    const QString language = prevMeta != nullptr ? prevMeta->fenceLanguage : QString();
+    const bool delimited = prevMeta != nullptr && prevMeta->delimitedFence;
     if(mayBeFenceLine(text)) {
       const auto fence = fenceRx().match(text);
       if(fence.hasMatch() && fence.captured(2).isEmpty()) {
@@ -3112,7 +3319,7 @@ void MdHighlighter::highlightBlock(const QString& text) {
         setFormat(0, length, m_codeFence);
         setCurrentBlockState(Normal);
         if(hides()) {
-          if(!separatorForLanguage(language, QStringLiteral("a,b")).isNull()) {
+          if(delimited) {
             setFormat(0, length, m_ghost);
           } else {
             ghost(0, length);
@@ -3121,15 +3328,18 @@ void MdHighlighter::highlightBlock(const QString& text) {
         return;
       }
     }
-    meta->fenceLanguage = language;
-    const bool isDelimitedFence = !separatorForLanguage(language, QStringLiteral("a,b")).isNull();
-    meta->hasCollapsibleMarkup = isDelimitedFence;
+    if(prevMeta != nullptr) {
+      meta->fenceLanguage = prevMeta->fenceLanguage;
+      meta->logFence = prevMeta->logFence;
+    }
+    meta->delimitedFence = delimited;
+    meta->hasCollapsibleMarkup = delimited;
     setCurrentBlockState(InFence);
-    if(isDelimitedFence && hides()) {
+    if(delimited && hides()) {
       ghostTableRow(length, false);
       return;
     }
-    highlightCodeLine(text, language);
+    highlightCodeLine(text, meta->fenceLanguage, meta->logFence);
     return;
   }
 
@@ -3151,11 +3361,13 @@ void MdHighlighter::highlightBlock(const QString& text) {
       meta->listContext = false;
       meta->lastTableLayoutSig.clear();
       meta->fenceLanguage = fence.captured(2);
+      meta->delimitedFence = !separatorForLanguage(meta->fenceLanguage, QStringLiteral("a,b")).isNull();
+      meta->logFence = isLogLanguage(meta->fenceLanguage);
       meta->hasCollapsibleMarkup = true;
       setFormat(0, length, m_codeFence);
       setCurrentBlockState(InFence);
       if(hides()) {
-        if(!separatorForLanguage(fence.captured(2), QStringLiteral("a,b")).isNull()) {
+        if(meta->delimitedFence) {
           setFormat(0, length, m_ghost);
         } else {
           ghost(0, length);

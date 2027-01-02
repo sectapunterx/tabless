@@ -55,6 +55,48 @@ TestCase {
         compare(area.text, "# Runbook\n\nthe steps");
     }
 
+    function test_only_the_visible_split_parses_changes_and_the_editor_keeps_undo() {
+        const id = page("Split");
+        const original = "# Runbook\n\nthe steps";
+        AppController.setDocPageBody(id, original);
+        const ed = createTemporaryQmlObject(
+            'import TodoCpp; MdEditorPane { width: 800; height: 500; mode: "edit" }', host);
+        ed.pageId = id;
+        const area = findChild(ed, "docpage-text");
+        ed.revealLine(2, {column: 4, anchor: "steps"});
+        compare(area.cursorPosition, original.indexOf("steps"));
+        compare(findChild(ed, "docpage-preview"), null);
+
+        ed.mode = "split";
+        const preview = findChild(ed, "docpage-preview");
+        tryVerify(() => preview.visible && preview.document.live && preview.count > 0);
+        const count = preview.count;
+        ed.mode = "edit";
+        verify(!preview.document.live);
+        area.insert(area.length, "\n\n## Next");
+        area.select(area.length - 4, area.length);
+        compare(preview.count, count);
+        ed.mode = "split";
+        compare(findChild(ed, "docpage-preview"), preview);
+        tryVerify(() => preview.count > count);
+        compare(preview.document.text, area.text);
+        compare(area.selectedText, "Next");
+        verify(area.activeFocus);
+        verify(area.canUndo);
+        area.undo();
+        compare(area.text, original);
+        tryCompare(preview, "count", count);
+
+        ed.visible = false;
+        verify(!preview.document.live);
+        area.redo();
+        compare(preview.count, count);
+        ed.visible = true;
+        tryVerify(() => preview.count > count);
+        ed.flush();
+        compare(AppController.docPageBody(id), original + "\n\n## Next");
+    }
+
     // The debounce means the last keystrokes are only in the text field; a
     // caller that switches pages has to flush or they are dropped.
     function test_flushing_writes_what_was_typed() {

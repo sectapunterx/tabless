@@ -15,6 +15,7 @@
 
 #include "AppController.h"
 #include "BenchData.h"
+#include "BenchSamples.h"
 #include "PerfBudgets.h"
 #include "StateSerializer.h"
 #include "TaskFilterProxy.h"
@@ -22,6 +23,7 @@
 #include "chrono/ChronoParser.h"
 #include "diag/FrameLog.h"
 #include "diag/PerfLog.h"
+#include "integrations/IntegrationTypes.h"
 #include "markdown/MdDocument.h"
 #include "markdown/MdHighlighter.h"
 
@@ -72,7 +74,7 @@ bool gateArmed() {
 
 // Median of `runs` timings of `body`, in ms. `prepare` runs before each timing
 // and is not counted.
-double medianMs(int runs, const std::function<void(int)>& body, const std::function<void(int)>& prepare = {}) {
+double medianMs(const std::string& name, int runs, const std::function<void(int)>& body, const std::function<void(int)>& prepare = {}) {
   std::vector<double> samples;
   samples.reserve(static_cast<size_t>(runs));
   for(int i = 0; i < runs; ++i) {
@@ -84,8 +86,7 @@ double medianMs(int runs, const std::function<void(int)>& body, const std::funct
     body(i);
     samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
   }
-  std::ranges::sort(samples);
-  return samples.at(samples.size() / 2);
+  return heap::bench::reportMedianMs(name, samples);
 }
 
 const Budget& budgetFor(const std::string& name) {
@@ -99,11 +100,8 @@ const Budget& budgetFor(const std::string& name) {
   return none;
 }
 
-// A median over its budget is measured again, up to twice, and the best one
-// counts: a real regression is over budget every time, a runner that was busy
-// for a moment is not.
-constexpr int kOverBudgetRetries = 2;
-
+// Repeat an over-budget measurement on a busy runner. The first result
+// remains in the log and counts toward the median of the three batches.
 double measureAgainstBudget(const std::string& name,
                             int runs,
                             const std::function<void(int)>& body,
@@ -114,14 +112,16 @@ double measureAgainstBudget(const std::string& name,
   // 116 of its 120 s and timed out on the 0.9.4 release run. The 10k-task
   // path still runs once, so the sanitizer still sees it.
   if(!gateArmed()) {
-    return medianMs(1, body, prepare);
+    return medianMs(name, 1, body, prepare);
   }
   const double budget = budgetFor(name).budgetMs;
-  double best = medianMs(runs, body, prepare);
-  for(int retry = 0; retry < kOverBudgetRetries && best > budget; ++retry) {
-    best = std::min(best, medianMs(runs, body, prepare));
+  const double first = medianMs(name, runs, body, prepare);
+  if(first <= budget) {
+    return first;
   }
-  return best;
+  const double second = medianMs(name + ".retry1", runs, body, prepare);
+  const double third = medianMs(name + ".retry2", runs, body, prepare);
+  return heap::bench::reportMedianMs(name + ".batches", {first, second, third});
 }
 
 QStringList captureStrings(int n) {
@@ -369,6 +369,85 @@ TEST(PerfBudget, HeavyProfileOperationsWithinBudget) {
   }
 }
 
+// Isolate the synchronous merge from the network and deferred save. A first
+// pull fills one column. The next pull visits every existing URL in reverse.
+// Report both sizes for scaling comparisons without a machine-specific cutoff.
+TEST(PerfBudget, TrackerBatchFirstAndUnchanged) {
+  AppController app;
+  const int runs = gateArmed() ? 3 : 1;
+  for(const int count : {250, 1000}) {
+    QVector<heap::integrations::ExternalTask> batch(count);
+    AppController::MergeStats stats;
+    const auto pull = [&](int) {
+      stats = app.mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), batch, /*complete=*/true);
+    };
+    const double first = medianMs("tracker.first." + std::to_string(count), runs, pull, [&](int run) {
+      app.tasks()->reset({});
+      // Fresh ids on each run so task history sees a creation, not an undo.
+      for(int i = 0; i < count; ++i) {
+        auto& issue = batch[i];
+        issue.providerId = QStringLiteral("jira");
+        issue.project = QStringLiteral("PERF%1").arg(count + run);
+        issue.externalId = issue.project + QChar('-') + QString::number(i + 1);
+        issue.url = QStringLiteral("https://jira.invalid/browse/") + issue.externalId;
+        issue.title = QStringLiteral("Check request ") + issue.externalId;
+        issue.status = QStringLiteral("To Do");
+      }
+    });
+    ASSERT_EQ(stats.added, count);
+    ASSERT_EQ(app.tasks()->rowCount(), count);
+    std::reverse(batch.begin(), batch.end());
+    const double unchanged = medianMs("tracker.unchanged." + std::to_string(count), runs, pull);
+    EXPECT_EQ(stats.added, 0);
+    EXPECT_EQ(stats.updated, 0);
+    EXPECT_EQ(stats.gone, 0);
+    EXPECT_EQ(stats.outOfScope, 0);
+    EXPECT_EQ(app.tasks()->rowCount(), count);
+    std::printf("[ tracker-merge ] %d tasks, %d runs, first %.3f ms, unchanged %.3f ms\n", count, runs, first, unchanged);
+  }
+}
+
+TEST(PerfBudget, NoteAndCalendarIdLookups) {
+  const int runs = gateArmed() ? 3 : 1;
+  for(const int count : {1000, 10000}) {
+    QVector<Note> notes(count);
+    QVector<CalEvent> events(count);
+    for(int row = 0; row < count; ++row) {
+      notes[row].id = events[row].id = QStringLiteral("entry-%1").arg(row);
+    }
+    // Include missing IDs and count the first lookup after loading a profile.
+    QStringList queries;
+    int expected = 0;
+    for(int i = 0; i < 1024; ++i) {
+      const int row = i % 8 == 0 ? -1 : (i * 977) % count;
+      queries.append(QStringLiteral("entry-%1").arg(row));
+      expected += row;
+    }
+    const auto measure = [&](const std::string& label, auto& model, const auto& items) {
+      int total = 0;
+      const double ms = medianMs(
+          label + std::to_string(count),
+          runs,
+          [&](int) {
+            total = 0;
+            for(const auto& id : queries) {
+              total += model.indexOfId(id);
+            }
+          },
+          [&](int) {
+            model.reset(items);
+          });
+      EXPECT_EQ(total, expected);
+      return ms;
+    };
+    NoteModel noteModel;
+    EventModel eventModel;
+    const double noteMs = measure("lookup.notes.", noteModel, notes);
+    const double eventMs = measure("lookup.events.", eventModel, events);
+    std::printf("[ model-lookup ] %d rows, 1024 lookups, %d runs, notes %.3f ms, calendar %.3f ms\n", count, runs, noteMs, eventMs);
+  }
+}
+
 // ── The opt-in perf log the app writes (diag/PerfLog.h) ──
 
 class PerfLogTest : public ::testing::Test {
@@ -460,7 +539,7 @@ TEST(FrameLogTest, OffWithoutTheVariableAndASpanCostsNothing) {
   }
   heap::frame::installFromEnvironment();
   EXPECT_FALSE(heap::frame::enabled());
-  const heap::frame::Span span("nothing");  // must not touch a log that is not there
+  const heap::frame::Span span(heap::trace::Step::TrackerMerge);  // must not touch a log that is not there
 }
 
 TEST(FrameLogTest, AStallNamesTheWorkThatCausedItAndTheSummaryCountsIt) {
@@ -471,14 +550,15 @@ TEST(FrameLogTest, AStallNamesTheWorkThatCausedItAndTheSummaryCountsIt) {
   ASSERT_TRUE(heap::frame::enabled());
 
   QQuickWindow window;
+  window.setTitle(QStringLiteral("private-window-project"));
   window.resize(120, 80);
   window.show();
   spinEventLoop(50);
   {
-    const heap::frame::Span span("rebuild");
+    const heap::frame::Span span(heap::trace::Step::TrackerMerge);
     blockFor(45);
   }
-  qWarning("frame-note: after the rebuild");
+  qWarning("frame-note: private-ticket-and-user");
   spinEventLoop(50);
   heap::frame::shutdown();
   EXPECT_FALSE(heap::frame::enabled());
@@ -486,24 +566,24 @@ TEST(FrameLogTest, AStallNamesTheWorkThatCausedItAndTheSummaryCountsIt) {
   const QString log = readAll(path);
   EXPECT_TRUE(log.contains(QStringLiteral("window\t"))) << qPrintable(log);
   EXPECT_TRUE(log.contains(QStringLiteral("span\t"))) << qPrintable(log);
-  EXPECT_TRUE(log.contains(QStringLiteral("\trebuild\t"))) << qPrintable(log);
+  EXPECT_TRUE(log.contains(QStringLiteral("\ttracker.merge\t"))) << qPrintable(log);
   // The watchdog saw the event loop blocked, and says by what.
   bool stallNamesSpan = false;
   for(const QString& line : log.split(QChar('\n'))) {
-    if(line.startsWith(QLatin1String("stall\t")) && line.contains(QLatin1String("rebuild"))) {
+    if(line.startsWith(QLatin1String("stall\t")) && line.contains(QLatin1String("tracker.merge"))) {
       stallNamesSpan = true;
     }
   }
   EXPECT_TRUE(stallNamesSpan) << qPrintable(log);
-  EXPECT_TRUE(log.contains(QStringLiteral("note\t"))) << qPrintable(log);
-  EXPECT_TRUE(log.contains(QStringLiteral("after the rebuild"))) << qPrintable(log);
+  EXPECT_FALSE(log.contains(QStringLiteral("private-ticket-and-user")));
+  EXPECT_FALSE(log.contains(QStringLiteral("private-window-project")));
   EXPECT_TRUE(log.contains(QStringLiteral("summary\t"))) << qPrintable(log);
   EXPECT_FALSE(log.contains(QStringLiteral("stalls=0\t"))) << qPrintable(log);
 
   // Closed: nothing more is written.
   const qsizetype before = log.size();
   {
-    const heap::frame::Span span("after close");
+    const heap::frame::Span span(heap::trace::Step::TrackerMerge);
     blockFor(5);
   }
   EXPECT_EQ(readAll(path).size(), before);
@@ -514,9 +594,9 @@ TEST(FrameLogTest, ShortWorkIsNotLogged) {
   ASSERT_TRUE(dir.isValid());
   const QString path = dir.filePath(QStringLiteral("frames.log"));
   heap::frame::installForTests(path);
-  { const heap::frame::Span span("tiny"); }
+  { const heap::frame::Span span(heap::trace::Step::TrackerMerge); }
   heap::frame::shutdown();
-  EXPECT_FALSE(readAll(path).contains(QStringLiteral("tiny")));
+  EXPECT_FALSE(readAll(path).contains(QStringLiteral("tracker.merge")));
 }
 
 int main(int argc, char** argv) {

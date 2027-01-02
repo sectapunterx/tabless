@@ -1,10 +1,12 @@
 #pragma once
 
+#include "diag/Trace.h"
+
 #include <QString>
 #include <QtGlobal>
 
 // Opt-in frame-time log (APP-203). Off unless HEAP_FRAME_LOG=<path> is set;
-// then every Qt Quick window shown is watched and lines are appended to <path>:
+// then every Qt Quick window shown is watched and lines go to a new file at <path>:
 //
 // - a late frame: one presented more than 16.7 ms after the previous one
 //   while something was moving (the frame before it was on time), with how
@@ -24,8 +26,7 @@
 //   frame  t  gap  anim  sync  render  [span ms, ...]
 //   stall  t  gap  [span ms, ...]
 //   span   t  name  ms
-//   note   t  text         (a log message starting "frame-note: ")
-//   window t  title        (a window starts being watched)
+//   window t               (a window starts being watched)
 //   expose t  0|1
 //   summary frames  over16  over33  over50  maxGap  stalls  maxStall
 
@@ -44,10 +45,10 @@ void installForTests(const QString& path);
 // Closes the log and writes the summary. Runs at application exit too.
 void shutdown();
 
-// Times a stretch of GUI-thread work. Costs one branch while disabled.
+// Times a stretch of GUI-thread work. Also feeds the in-app recording when requested.
 class Span {
  public:
-  explicit Span(const char* name);
+  explicit Span(trace::Step step, qsizetype count = -1);
   ~Span();
   Span(const Span&) = delete;
   Span& operator=(const Span&) = delete;
@@ -55,7 +56,8 @@ class Span {
   Span& operator=(Span&&) = delete;
 
  private:
-  const char* m_name;
+  trace::Step m_step;
+  trace::Span m_trace;
   qint64 m_startNs = -1;
 };
 

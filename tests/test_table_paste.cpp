@@ -221,6 +221,29 @@ TEST(TablePasteTsv, MoreThanFiveHundredRowsIsPlain) {
   EXPECT_TRUE(tableMarkdownForPaste(html, QStringLiteral("a\tb")).isEmpty());
 }
 
+TEST(TablePasteHtml, DoesNotRequestDelayedHtmlForOversizedPlainText) {
+  class DelayedHtml final : public QMimeData {
+   public:
+    mutable bool read = false;
+
+    QVariant retrieveData(const QString& type, QMetaType preferred) const override {
+      if(type == QStringLiteral("text/html")) {
+        read = true;
+      }
+      return QMimeData::retrieveData(type, preferred);
+    }
+  } mime;
+
+  mime.setHtml(QStringLiteral("<table><tr><td>Name</td><td>Type</td></tr><tr><td>id</td><td>int</td></tr></table>"));
+  const QString line = QStringLiteral("a\tb\n");
+  EXPECT_TRUE(tableMarkdownFromClipboard(mime, line.repeated(501)).isEmpty());
+  EXPECT_TRUE(tableMarkdownFromClipboard(mime, line.repeated(500) + QStringLiteral("last")).isEmpty());
+  EXPECT_TRUE(tableMarkdownFromClipboard(mime, QString(256 * 1024 + 1, QLatin1Char('a'))).isEmpty());
+  EXPECT_FALSE(mime.read);
+  EXPECT_EQ(tableMarkdownFromClipboard(mime, line.repeated(500)), QStringLiteral("| Name | Type |\n| --- | --- |\n| id | int |"));
+  EXPECT_TRUE(mime.read);
+}
+
 TEST(TablePasteHtml, BrokenHtmlDoesNotHang) {
   EXPECT_NO_THROW(htmlTablesToMarkdown(QStringLiteral("<table><tr><td>a<td>b<tr><td>c<td")));
   EXPECT_NO_THROW(htmlTablesToMarkdown(QStringLiteral("<table><math><annotation")));

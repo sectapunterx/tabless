@@ -110,6 +110,12 @@ TestCase {
         tryCompare(agenda,"count",128);
         compare(agenda.model[0].block.id,untimed);
         compare(agenda.model[1].block.id,important);
+        const day = AppController.todayData(AppController.today, false);
+        const source = day.dayOnly.concat(day.blocks.filter(b => b.kind === "task")).map(b => b.id);
+        compare(agenda.model.map(row => row.block.id), source);
+        const withGaps = body(widget("dayPlan",{showFreeSlots:true,showMeetings:false}));
+        tryVerify(() => withGaps.count >= source.length);
+        compare(withGaps.model.filter(row => row.kind === "task").map(row => row.block.id), source);
         compare(AppController.dayLoads(AppController.today,1)[0].taskCount,128);
         const free = AppController.widgetTaskPage({type:"unscheduled",day:AppController.today,query:"is:open"},0,50);
         compare(free.total,1);
@@ -651,6 +657,52 @@ TestCase {
             AppController.moveTask(draft.id, "done");
             tryVerify(() => dash.summary.open === count);
         } finally {
+            if (AppController.taskById(draft.id).id) AppController.deleteTask(draft.id);
+            Workspace.cancelDraft();
+        }
+    }
+    function test_06_hidden_dashboard_resumes_once_with_its_page_and_draft() {
+        Workspace.enterEdit();
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Work added in the tray";
+        draft._isNew = true;
+        let field = null;
+        try {
+            const page = Workspace.addCustomPage("Paused dashboard", "columns", "");
+            Workspace.addWidget(page, "pulse", {});
+            Workspace.addWidget(page, "miniBoard", {statuses: ["todo"], maxPerCol: 5});
+            Workspace.addWidget(page, "quickAdd", {});
+            const dash = createTemporaryObject(dashboard, host, {pageId: page});
+            tryVerify(() => dash.needsSummary && dash.summary.open > 0);
+            const col = findChild(dash, "studio-column-todo");
+            field = findChild(dash, "studio-quick-add");
+            verify(col && field);
+            col.offset = 5;
+            field.text = "Resume the release checklist";
+            field.cursorPosition = 7;
+            const open = dash.summary.open;
+            const total = col.result.total;
+            const rev = dash._rev;
+
+            // Hide during a coalesced refresh. The next edits arrive while
+            // the minimized page is still the window's selected workspace.
+            verify(AppController.saveTask(draft));
+            dash.activeView = false;
+            AppController.moveTask(draft.id, "testing");
+            AppController.moveTask(draft.id, "todo");
+            wait(70);
+            compare(dash._rev, rev);
+            compare(dash.summary.open, open);
+            compare(col.result.total, total);
+            dash.activeView = true;
+            tryVerify(() => dash.summary.open === open + 1 && col.result.total === total + 1);
+            wait(70);
+            compare(dash._rev, rev + 1);
+            compare(col.offset, 5);
+            compare(field.text, "Resume the release checklist");
+            compare(field.cursorPosition, 7);
+        } finally {
+            if (field) field.clear();
             if (AppController.taskById(draft.id).id) AppController.deleteTask(draft.id);
             Workspace.cancelDraft();
         }

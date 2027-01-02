@@ -20,13 +20,24 @@ ColumnLayout {
         target: AppController
         function onMrThreadsChanged() { root._rev++; }
         function onAppSettingsJsonChanged() { root._rev++; }
+        function onActiveProfileChanged() {
+            if (root._threadMenu) root._threadMenu.close();
+            root._focusAfter = -1;
+            root._rev++;
+        }
     }
     readonly property var all: root._rev >= 0 && root.taskId.length > 0 ? AppController.mrThreadsOf(root.taskId) : []
     readonly property var threads: root.all.filter(t => !t.ignored)
     readonly property var ignoredThreads: root.all.filter(t => !!t.ignored)
     // The ignored ones are listed only on asking.
     property bool showIgnored: false
-    onTaskIdChanged: { root.showIgnored = false; root.themOpen = false; }
+    onTaskIdChanged: {
+        if (root._threadMenu) root._threadMenu.close();
+        root._focusAfter = -1;
+        root.showIgnored = false;
+        root.themOpen = false;
+    }
+    onVisibleChanged: if (!visible && root._threadMenu) root._threadMenu.close()
     // Waiting on me first, then waiting on them (dogfood 2026-10-23,
     // Threads sheet), then the ones set aside when asked for.
     readonly property var onMeThreads: root.threads.filter(t => t.wait === "me")
@@ -45,6 +56,7 @@ ColumnLayout {
     readonly property string forge: root.all.length > 0 && String(root.all[0].url || "").indexOf("/-/merge_requests/") >= 0
                                     ? "GitLab" : "GitHub"
     readonly property var target: root.taskId && AppController.mrRevision >= 0 && AppController.mrThreadsRevision >= 0
+        && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
         ? AppController.reviewTarget(root.taskId) : ({})
     readonly property bool liveReview: root.target.connected === true && root.target.open === true
     readonly property bool canInspect: root.liveReview || root.target.draftCount > 0
@@ -93,7 +105,7 @@ ColumnLayout {
         else AppController.openMrThread(String(t.url || ""));
     }
     function toggleIgnore(t, index, keepFocus) {
-        if (!t) return;
+        if (!root.current(t)) return;
         const mr = String(t.mrUrl || "");
         const id = String(t.id || "");
         if (keepFocus) root._focusAfter = index;
@@ -107,38 +119,49 @@ ColumnLayout {
     // "y" in Classic, "y y" (yank) in Vim, where y starts a sequence.
     readonly property string copyKey: AppController.keymapScheme === "vim" ? "y y" : "y"
 
-    // Right click (or the menu key) on a thread.
-    AppMenu {
-        id: threadMenu
-        objectName: "task-thread-menu"
-        property var target: null
-        property int targetIndex: -1
-        property bool fromKeyboard: false
-        AppMenuItem {
-            objectName: "task-thread-menu-open"
-            text: I18n.t("threads.menu.open").arg(root.liveReview ? Brand.name : root.forge)
-            keyText: "Enter"
-            onTriggered: root.openThread(threadMenu.target)
-        }
-        AppMenuItem {
-            objectName: "task-thread-menu-copy"
-            text: I18n.t("threads.menu.copy")
-            keyText: root.copyKey
-            onTriggered: root.copyLink(threadMenu.target)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            objectName: "task-thread-menu-ignore"
-            text: threadMenu.target && threadMenu.target.ignored ? I18n.t("threads.menu.unignore") : I18n.t("threads.menu.ignore")
-            keyText: I18n.t("threads.ignoreKeys")
-            onTriggered: root.toggleIgnore(threadMenu.target, threadMenu.targetIndex, threadMenu.fromKeyboard)
+    // Right click (or the menu key) on a thread. Each popup keeps the row
+    // the user saw, even when a refresh reorders the list before a click.
+    property AppMenu _threadMenu: null
+    Component {
+        id: threadMenuComponent
+        AppMenu {
+            id: threadMenu
+            objectName: "task-thread-menu"
+            required property var target
+            required property int targetIndex
+            required property bool fromKeyboard
+            onClosed: {
+                if (root._threadMenu === threadMenu) root._threadMenu = null;
+                threadMenu.destroy();
+            }
+            AppMenuItem {
+                objectName: "task-thread-menu-open"
+                text: I18n.t("threads.menu.open").arg(root.liveReview ? Brand.name : root.forge)
+                keyText: "Enter"
+                onTriggered: root.openThread(threadMenu.target)
+            }
+            AppMenuItem {
+                objectName: "task-thread-menu-copy"
+                text: I18n.t("threads.menu.copy")
+                keyText: root.copyKey
+                onTriggered: root.copyLink(threadMenu.target)
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                objectName: "task-thread-menu-ignore"
+                text: threadMenu.target && threadMenu.target.ignored ? I18n.t("threads.menu.unignore") : I18n.t("threads.menu.ignore")
+                keyText: I18n.t("threads.ignoreKeys")
+                onTriggered: root.toggleIgnore(threadMenu.target, threadMenu.targetIndex, threadMenu.fromKeyboard)
+            }
         }
     }
     function openMenu(t, index, anchor, x, y, fromKeyboard) {
-        threadMenu.target = t;
-        threadMenu.targetIndex = index;
-        threadMenu.fromKeyboard = fromKeyboard;
-        threadMenu.popup(anchor, x, y);
+        if (!anchor || !root.current(t)) return;
+        if (root._threadMenu) root._threadMenu.close();
+        root._threadMenu = threadMenuComponent.createObject(root, {
+            target: t, targetIndex: index, fromKeyboard: !!fromKeyboard
+        }) as AppMenu;
+        if (root._threadMenu) root._threadMenu.popup(anchor, x, y);
     }
 
     // "Треды без ответа · 2"             "1 в игноре · показать"

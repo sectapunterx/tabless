@@ -16,16 +16,6 @@ TestCase {
 
     Item { id: host; anchors.fill: parent }
 
-    function test_view_direction_follows_custom_sidebar_order() {
-        const order = ["docs", "calendar", "tasks", "today", "notes"].map(id => ({ id: id, visible: true }));
-        compare(Motion.viewDirection("docs", "week", order), 1);
-        compare(Motion.viewDirection("month", "docs", order), -1);
-        compare(Motion.viewDirection("list", "board", order), 0);
-        compare(Motion.viewDirection("notes", "settings", order), 1);
-        order[0].visible = false;
-        compare(Motion.viewDirection("today", "docs", order), 0);
-    }
-
     function test_return_cue_only_finds_visible_matching_rows() {
         const tree = createTemporaryQmlObject('import QtQuick; Item { Item { property string returnKey: "event:x" } Item { property string returnKey: "task:x" } }', host);
         compare(Motion.findOrigin(tree, "task:x"), tree.children[1]);

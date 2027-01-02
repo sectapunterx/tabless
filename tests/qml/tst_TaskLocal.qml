@@ -37,6 +37,25 @@ TestCase {
     function typeText(s) { for (let i = 0; i < s.length; i++) keyClick(s[i]); }
     function itemRow(doc, i) { return findChild(doc, "cl-item-" + i); }
 
+    function test_local_task_does_not_create_tracker_dialogs() {
+        const doc = make();
+        const id = mkTask("local only");
+        for (let i = 0; i < 2; ++i) {
+            doc.open(id);
+            tryCompare(doc, "opened", true);
+            verify(!findChild(doc, "related-issue-dialog"));
+            verify(!doc.trackerConfirmation && !doc.trackerDuePicker && !doc.assigneePicker);
+            verify(!doc.estimatePopup && !findChild(doc, "estimate-popup"));
+            verify(!findChild(doc, "task-doc-tags-editor"));
+            verify(!findChild(doc, "tracker-edit-conflict"));
+            for (const kind of ["plan", "step", "comment"]) {
+                const choice = findChild(doc, "task-doc-" + kind + "-recovery");
+                verify(choice && !choice.item && !choice.visible);
+            }
+            doc.close();
+        }
+    }
+
     function test_checklist_from_the_keyboard() {
         const id = mkTask("plan probe");
         const doc = make();
@@ -165,7 +184,37 @@ TestCase {
         compare(recovery.inputState.other, "- local");
         findChild(doc, "task-doc-plan-recovery-use").clicked();
         tryCompare(recovery, "visible", false);
+        verify(!recovery.item);
         compare(AppController.taskChecklistText(id), "- local");
+    }
+
+    function test_plan_and_step_choices_survive_navigation_and_resolve_independently() {
+        const id = mkTask("recover two fields");
+        const other = mkTask("no conflicts");
+        const plan = AppController.taskInput(id, "plan");
+        const step = AppController.taskInput(id, "step");
+        verify(AppController.saveTaskInput(id, plan, "- current plan"));
+        verify(AppController.saveTaskInput(id, step, "current step"));
+        verify(!AppController.saveTaskInput(id, plan, "- other plan"));
+        verify(!AppController.saveTaskInput(id, step, "other step"));
+        const doc = make();
+        doc.open(id);
+        const planChoice = findChild(doc, "task-doc-plan-recovery");
+        const stepChoice = findChild(doc, "task-doc-step-recovery");
+        tryVerify(() => !!planChoice.item && !!stepChoice.item);
+        doc.open(other);
+        verify(!planChoice.item && !stepChoice.item);
+        doc.open(id);
+        tryVerify(() => !!planChoice.item && !!stepChoice.item);
+        findChild(planChoice.item, "task-doc-plan-recovery-use").clicked();
+        compare(AppController.taskChecklistText(id), "- other plan");
+        verify(!planChoice.item && !!stepChoice.item);
+        compare(stepChoice.inputState.other, "other step");
+        findChild(stepChoice.item, "task-doc-step-recovery-use").clicked();
+        compare(AppController.taskInput(id, "step").value, "other step");
+        verify(!stepChoice.item);
+        compare(AppController.taskInput(other, "step").value, "");
+        compare(AppController.taskChecklistText(other), "");
     }
 
     function test_a_pending_link_belongs_to_the_original_task() {
@@ -352,9 +401,15 @@ TestCase {
         const b = mkTask("tag probe");
         const doc = make();
         doc.open(b);
-        const editor = findChild(doc, "task-doc-tags-editor");
-        editor.visible = true;
-        editor.open();
+        verify(!findChild(doc, "task-doc-tags-editor"));
+        findChild(doc, "task-doc-add").focusChip();
+        keyClick(Qt.Key_Return);
+        const menu = findChild(doc, "task-doc-add-menu");
+        tryCompare(menu, "opened", true);
+        for (let i = 0; i < menu.count; ++i)
+            if (menu.itemAt(i)?.objectName === "task-doc-add-tags") menu.currentIndex = i;
+        compare(menu.itemAt(menu.currentIndex).objectName, "task-doc-add-tags");
+        keyClick(Qt.Key_Return);
         const field = findChild(doc, "task-doc-tags-field");
         tryVerify(() => field.activeFocus, 1000);
         typeText("#aft");
@@ -374,12 +429,14 @@ TestCase {
         AppController.setTaskLocalTags(id, ["before", "keep"]);
         const doc = make();
         doc.open(id);
-        doc._tagsEditing = true;
+        const chip = findChild(doc, "task-doc-tags");
+        chip.clicked();
         const editor = findChild(doc, "task-doc-tags-editor");
-        editor.open();
         const field = findChild(doc, "task-doc-tags-field");
         tryCompare(field, "activeFocus", true);
         field.text = "#before,#aft,#keep";
+        chip.clicked();
+        compare(field.text, "#before,#aft,#keep", "a second click reset the unsaved input");
         field.cursorPosition = field.text.indexOf(",#keep");
         keyClick(Qt.Key_Down);
         keyClick(Qt.Key_Enter);
@@ -389,20 +446,48 @@ TestCase {
         tryCompare(editor, "visible", false);
         verify(doc.opened);
         AppController.setTaskLocalTags(id, ["keep", "concurrent"]);
-        doc._tagsEditing = true;
-        editor.open();
+        compare(editor.catalog.length, 0);
+        chip.clicked();
         tryCompare(field, "activeFocus", true);
         compare(field.text, "#before,#after-release,#keep");
         keyClick(Qt.Key_Return);
         const tags = AppController.taskById(id).localTags.map(t => t.id);
         compare(tags, ["after-release", "keep", "concurrent"]);
-        doc._tagsEditing = true;
-        editor.open();
+        chip.clicked();
         tryCompare(field, "activeFocus", true);
         const names = field.text;
         keyClick(Qt.Key_Tab);
         compare(field.text, names);
         verify(!field.activeFocus);
+    }
+
+    function test_tags_keep_uncommitted_input_on_the_original_card_only() {
+        const first = mkTask("tag draft");
+        const second = mkTask("another tag owner");
+        AppController.setTaskLocalTags(first, ["original"]);
+        AppController.setTaskLocalTags(second, ["other"]);
+        const doc = make();
+        doc.open(first);
+        const chip = findChild(doc, "task-doc-tags");
+        chip.clicked();
+        const field = findChild(doc, "task-doc-tags-field");
+        tryCompare(field, "activeFocus", true);
+        field.text = "#draft";
+        doc.open(second);
+        verify(!field.visible);
+        chip.clicked();
+        tryCompare(field, "activeFocus", true);
+        compare(field.text.trim(), "#other");
+        verify(doc.handleInputBack());
+        verify(!field.visible && doc.opened);
+        doc.open(first);
+        chip.clicked();
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "#draft");
+        findChild(doc, "task-doc-tags-cancel").clicked();
+        chip.clicked();
+        compare(field.text.trim(), "#original");
+        compare(AppController.taskById(second).localTags[0].id, "other");
     }
 
     function test_profile_wide_tag_removal_needs_confirmation_and_is_not_resurrected() {
@@ -413,9 +498,8 @@ TestCase {
         AppController.setTaskLocalTags(second, [tag]);
         const doc = make();
         doc.open(first);
-        doc._tagsEditing = true;
+        findChild(doc, "task-doc-tags").clicked();
         const editor = findChild(doc, "task-doc-tags-editor");
-        editor.open();
         const entry = editor.catalog.find(t => t.id === tag);
         editor.askChange(entry, null);
         const confirm = findChild(editor, "task-doc-tag-confirm");

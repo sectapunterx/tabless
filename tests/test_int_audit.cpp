@@ -4,6 +4,7 @@
 
 #include "AppController.h"
 #include "FakeHttpServer.h"
+#include "Logger.h"
 #include "Models.h"
 
 #include "diag/IssueReport.h"
@@ -1160,15 +1161,15 @@ TEST(UpdaterCompare, FailuresAreClassified) {
 
 TEST(IssueReport, HomeFolderAndUserNameAreScrubbed) {
   const QString log = QStringLiteral(
-      "loaded C:/Users/Fin/AppData/Roaming/heap/state.json\n"
-      "backup C:\\Users\\Fin\\AppData\\Roaming\\heap\\backups\n"
-      "user fin signed in; Finland stays\n");
-  const QString out = heap::diag::scrubPersonalPaths(log, QStringLiteral("C:/Users/Fin"), QStringLiteral("Fin"));
-  EXPECT_FALSE(out.contains(QStringLiteral("Users/Fin")));
-  EXPECT_FALSE(out.contains(QStringLiteral("Users\\Fin")));
+      "loaded C:/Users/Den/AppData/Roaming/heap/state.json\n"
+      "backup C:\\Users\\Den\\AppData\\Roaming\\heap\\backups\n"
+      "user den signed in; Denmark stays\n");
+  const QString out = heap::diag::scrubPersonalPaths(log, QStringLiteral("C:/Users/Den"), QStringLiteral("Den"));
+  EXPECT_FALSE(out.contains(QStringLiteral("Users/Den")));
+  EXPECT_FALSE(out.contains(QStringLiteral("Users\\Den")));
   EXPECT_TRUE(out.contains(QStringLiteral("~/AppData/Roaming/heap/state.json")));
   EXPECT_TRUE(out.contains(QStringLiteral("user <user> signed in")));
-  EXPECT_TRUE(out.contains(QStringLiteral("Finland"))) << "a word that merely starts with the name was mangled";
+  EXPECT_TRUE(out.contains(QStringLiteral("Denmark"))) << "a word that merely starts with the name was mangled";
 }
 
 TEST(IssueReport, DiagnosticsOmitUrlsMailCredentialsAndPersonalPaths) {
@@ -1204,9 +1205,26 @@ TEST(IssueReport, TailKeepsWholeLastLines) {
 }
 
 TEST_F(IntAudit, IssueReportBody_IsShortAndCarriesNoHomePath) {
-  qWarning() << "audit probe" << QDir::homePath() + QStringLiteral("/secret/file.txt");
+  Task task;
+  task.id = QStringLiteral("PRIVATE-9912");
+  task.title = QStringLiteral("PRIVATE_title");
+  task.desc = QStringLiteral("PRIVATE_body");
+  task.status = QStringLiteral("todo");
+  task.externalUrl = QStringLiteral("https://PRIVATE.example/ticket");
+  app_->tasks()->reset({task});
+
+  heap::logging::installFileLogger();
+  qWarning() << "audit probe" << QDir::homePath() + QStringLiteral("/secret/file.txt") << task.externalUrl;
+  qWarning().noquote() << task.id << task.title << task.desc << "PRIVATE person";
+  qWarning("tracker.refresh-failed");
   const QString body = app_->issueReportBody();
+  heap::logging::closeFileLogger();
+
+  EXPECT_TRUE(body.contains(QStringLiteral("tracker.refresh-failed")));
   EXPECT_FALSE(body.contains(QDir::homePath(), Qt::CaseInsensitive));
+  EXPECT_FALSE(body.contains(QStringLiteral("audit probe")));
+  EXPECT_FALSE(body.contains(QStringLiteral("secret/file")));
+  EXPECT_FALSE(body.contains(QStringLiteral("PRIVATE")));
   EXPECT_LT(body.size(), 3000);
 }
 

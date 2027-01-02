@@ -28,6 +28,74 @@ TestCase {
         wait(50);
         return ed;
     }
+
+    function liveNote(text) {
+        const ed = createTemporaryQmlObject('import TodoCpp; MdBlockEditor { anchors.fill: parent; noteType: true; typeToEdit: true }', host);
+        ed.load(text);
+        return ed;
+    }
+
+    // The window can have a whole word queued before the next layout.
+    // Send it to the real focus item, including keys that are commands
+    // when the drawn document has focus.
+    function test_live_keyboard_entry_accepts_input_before_layout() {
+        const ed = liveNote("");
+        const win = tc.Window.window;
+        verify(ed.focusForTyping());
+        KeyTest.press(win, Qt.Key_G, 0, "g", false);
+        KeyTest.press(win, Qt.Key_D, 0, "d", false);
+        compare(ed.editor.text, "gd");
+        KeyTest.press(win, Qt.Key_Left, 0, "", false);
+        KeyTest.press(win, Qt.Key_Backspace, 0, "\b", false);
+        KeyTest.press(win, Qt.Key_Semicolon, 0, "ж", false);
+        KeyTest.press(win, Qt.Key_Right, 0, "", false);
+        KeyTest.press(win, Qt.Key_Z, 0, "я", false);
+        compare(ed.editor.text, "жdя");
+        ed.flush();
+        compare(ed.rawText, "жdя");
+    }
+
+    function test_live_keyboard_entry_resumes_a_remembered_block_before_scroll() {
+        const prefix = "# Intro\r\n\r\n" + "Earlier paragraph\r\n\r\n".repeat(80);
+        const ed = liveNote(prefix + "before after\r\n\r\nfooter");
+        ed.editLine(162, true);
+        compare(ed.editor.text, "before after");
+        ed.editor.select(0, 6);
+        const mark = ed.caretMark();
+        ed.reload();
+        verify(ed.restoreCaret(mark));
+        verify(ed.focusForTyping());
+        KeyTest.press(tc.Window.window, Qt.Key_G, 0, "g", false);
+        KeyTest.press(tc.Window.window, Qt.Key_D, 0, "d", false);
+        compare(ed.editor.text, "beforegd after");
+        ed.flush();
+        compare(ed.rawText, prefix + "beforegd after\r\n\r\nfooter");
+        wait(0);
+        verify(ed.editor.activeFocus);
+        compare(ed.editor.cursorPosition, 8);
+    }
+
+    function test_live_keyboard_entry_keeps_the_source_until_the_first_edit() {
+        const ed = liveNote("# Title");
+        ed.readOnly = true;
+        verify(!ed.focusForTyping());
+        ed.readOnly = false;
+        ed.visible = false;
+        verify(!ed.focusForTyping());
+        ed.visible = true;
+        verify(ed.focusForTyping());
+        KeyTest.press(tc.Window.window, Qt.Key_Escape, 0, "", false);
+        compare(ed.rawText, "# Title");
+        verify(!ed.canUndoHere);
+
+        ed.load("# Next\r\n\r\n");
+        verify(ed.focusForTyping());
+        compare(ed.editor.text, "");
+        KeyTest.press(tc.Window.window, Qt.Key_D, 0, "d", false);
+        ed.flush();
+        compare(ed.rawText, "# Next\r\n\r\nd");
+    }
+
     function test_find_in_virtual_rows_returns_to_the_matching_block() {
         const ed = make();
         ed.editLine(2, false);

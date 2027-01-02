@@ -186,6 +186,34 @@ TestCase {
         tryVerify(function () { return titlesOf(pane).length === before; });
     }
 
+    function test_background_changes_wait_for_return_or_a_navigation_command() {
+        for (let i = 0; i < 16; ++i) note("deferred probe " + i);
+        const pane = makePane();
+        pane.height = 300;
+        pane.filter = "deferred probe";
+        const list = findChild(pane, "note-list");
+        tryVerify(() => list.contentHeight >= list.height + 80);
+        list.contentY = 80;
+        const before = pane.rows;
+        note("deferred probe queued");
+        pane.visible = false;
+        note("deferred probe hidden");
+        wait(0);
+        verify(pane.rows === before);
+        pane.visible = true;
+        const titles = titlesOf(pane);
+        verify(titles.includes("deferred probe queued"));
+        verify(titles.includes("deferred probe hidden"));
+        compare(list.contentY, 80);
+
+        pane.visible = false;
+        const id = note("deferred probe command");
+        verify(pane.visibleIds().includes(id));
+        const fresh = pane.rows;
+        pane.visible = true;
+        verify(pane.rows === fresh);
+    }
+
     // Audit KNOW-17: every debounced save of the open note rebuilt the list
     // and threw the reader back to the top. A save that changes nothing the
     // list shows must leave the rows — and the scroll — alone.

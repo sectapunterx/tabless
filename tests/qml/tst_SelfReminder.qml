@@ -80,19 +80,22 @@ TestCase {
         compare(AppController.people.rowCount(), before);
     }
 
-    FontMetrics { id: reminderFm }
+    // Match the Text item's renderer and fractional DPI when measuring the word.
+    Text { id: reminderWord; visible: false; textFormat: Text.PlainText; text: I18n.t("self.chip") }
     function checkReminderLayout(qc, rc, timed) {
         const label = findChild(rc, "reminder-chip-text");
         const chip = findChild(rc, "reminder-chip");
         const reading = findChild(qc, "qc-reading");
         tryVerify(() => label.visible && label.width > 0 && label.height > 0 && reading.height > 0);
-        reminderFm.font = label.font;
-        const word = Math.ceil(reminderFm.advanceWidth(I18n.t("self.chip")));
-        const textWidth = Math.ceil(reminderFm.advanceWidth(label.text));
-        tryVerify(() => label.width + 1 >= word && label.lineCount <= 2
-            && label.height <= Math.ceil(reminderFm.lineSpacing * 2.2));
+        reminderWord.font = label.font;
+        reminderWord.renderType = label.renderType;
+        verify(label.text.includes(reminderWord.text));
+        if (timed) verify(label.text.includes(rc.whenText(rc.info.at)));
+        tryVerify(() => reminderWord.implicitWidth > 0 && label.width + 1 >= reminderWord.implicitWidth
+            && !label.truncated && label.lineCount <= 2
+            && label.height <= Math.ceil(reminderWord.implicitHeight * 2.2));
         if (qc.width >= Theme.px(500)) {
-            tryVerify(() => label.width + 1 >= textWidth && label.lineCount === 1,
+            tryVerify(() => label.width + 1 >= label.implicitWidth && label.lineCount === 1,
                 1000, "the whole reminder label and time fit on a single line");
         }
         const origin = chip.mapToItem(reading, 0, 0);
@@ -175,7 +178,8 @@ TestCase {
         const cw = findChild(win, "capture-window");
         verify(cw && cw.visible && !win.visible, "expected the standalone capture window only");
         const spy = spyOn(cw);
-        const qc = findChild(cw.contentItem, "capture-task");
+        const qc = cw.taskPopup;
+        verify(!!qc);
         const input = findChild(qc, "qc-input");
         tryVerify(() => qc.opened && input.activeFocus);
         input.text = "напомни сделать что-то";

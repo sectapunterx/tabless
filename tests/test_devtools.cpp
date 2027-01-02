@@ -758,6 +758,122 @@ TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {
   EXPECT_EQ(enDict.size(), ruDict.size());
 }
 
+TEST(FullTextNavigation, PreviewsUseExactSourceSlicesAndDoNotLimitLaterHits) {
+  const heap::search::FullTextIndex index;
+  Profile p;
+  p.id = "work";
+  p.name = "Work";
+  const QString intro = QStringLiteral("Preamble 🔧");
+  const QString longSection =
+      QStringLiteral("# Build\r\n") + QStringLiteral("step\r\n").repeated(1800) + QStringLiteral("  ДоСЧЁТ 🔧 END-NEEDLE");
+  const QString tail = QStringLiteral("# Deploy\r\nNext section");
+  Note note;
+  note.id = "log";
+  note.title = "Pipeline";
+  note.body = intro + "\r\n" + longSection + "\r\n" + tail + "\r\n";
+  p.notes.append(note);
+  const auto preview = index.entriesForProfile(p, "Notes", "Docs", heap::search::FullTextIndex::kCommandPreviewLimit);
+  ASSERT_EQ(preview.size(), 3);
+  EXPECT_EQ(preview.first().toMap().value("body").toString(), intro);
+  EXPECT_EQ(preview.at(1).toMap().value("body").toString(), longSection.left(8000));
+  EXPECT_EQ(preview.last().toMap().value("body").toString(), tail);
+  const auto hits = index.search({p}, QStringLiteral("досчет end-needle"), 1, "Notes", "Docs", true);
+  ASSERT_EQ(hits.size(), 1);
+  const auto result = hits.first().toMap();
+  EXPECT_EQ(result.value("matchLine").toInt(), 1802);
+  EXPECT_TRUE(result.value("body").toString().endsWith(QStringLiteral("ДоСЧЁТ 🔧 END-NEEDLE")));
+  const auto full = index.search({p}, "end-needle", 1, "Notes", "Docs");
+  ASSERT_EQ(full.size(), 1);
+  EXPECT_EQ(full.first().toMap().value("body").toString(), longSection);
+}
+
+TEST(FullTextNavigation, ProfileRemovalAndReplacementReleaseTheOriginalBuffers) {
+  const heap::search::FullTextIndex index;
+  Profile p;
+  p.id = "temporary";
+  p.name = "Temporary";
+  p.notes.append(Note{});
+  p.notes.last().id = "same";
+  p.notes.last().body = QString(16384, QLatin1Char('a'));
+  p.docPages.append(DocPage{});
+  p.docPages.last().id = "same";
+  p.docPages.last().body = QString(16384, QLatin1Char('b'));
+  p.docsState = QString::fromUtf8(R"({"snippets":[{"title":"Test","code":"scratch"}]})");
+  const auto released = [&] {
+    return p.notes.constFirst().body.isDetached() && p.docPages.constFirst().body.isDetached() && p.docsState.isDetached();
+  };
+  ASSERT_TRUE(released());
+  EXPECT_TRUE(index.search({p}, "absent", 1, "Notes", "Docs", true).isEmpty());
+  EXPECT_FALSE(p.notes.constFirst().body.isDetached());
+  EXPECT_FALSE(p.docPages.constFirst().body.isDetached());
+  EXPECT_FALSE(p.docsState.isDetached());
+  index.removeProfile(p.id);
+  EXPECT_TRUE(released());
+  EXPECT_EQ(index.search({p}, "scratch", 1, "Notes", "Docs", true).size(), 1);
+  EXPECT_FALSE(released());
+  Profile other;
+  other.id = "replacement";
+  EXPECT_TRUE(index.search({other}, "scratch", 1, "Notes", "Docs", true).isEmpty());
+  EXPECT_TRUE(released());
+  p.docsState.clear();
+  p.notes.last().body = "recovered";
+  EXPECT_TRUE(index.search({p}, "scratch", 1, "Notes", "Docs", true).isEmpty());
+  EXPECT_EQ(index.search({p}, "recovered", 1, "Notes", "Docs").size(), 1);
+}
+
+TEST(FullTextNavigation, ActiveProfileAndDocumentOrderingStayCurrentAfterMovesEditsAndRenames) {
+  const heap::search::FullTextIndex index;
+  QVector<Profile> profiles;
+  for(const QString& name : {QStringLiteral("home"), QStringLiteral("lab"), QStringLiteral("work")}) {
+    Profile p;
+    p.id = p.name = name;
+    for(int i = 0; i < 3; ++i) {
+      Note n;
+      n.id = QString::number(i);
+      n.title = "Test";
+      n.body = name + " marker " + n.id;
+      p.notes.append(n);
+    }
+    profiles.append(p);
+  }
+  heap::search::FullTextIndex::PaletteScope scope;
+  scope.firstProfile = 2;
+  int total = 0;
+  const auto search = [&] {
+    return index.search(profiles, "marker", 10, "Notes", "Docs", true, 0, &total, &scope);
+  };
+  auto hits = search();
+  ASSERT_EQ(hits.size(), 9);
+  EXPECT_EQ(hits.at(0).toMap().value("profileId").toString(), "work");
+  EXPECT_EQ(hits.at(3).toMap().value("profileId").toString(), "home");
+  EXPECT_EQ(hits.at(6).toMap().value("profileId").toString(), "lab");
+  auto& work = profiles.last();
+  work.name = "Project";
+  work.notes.move(2, 0);
+  work.notes.removeAt(1);
+  work.notes.first().folder = "follow-ups";
+  work.notes.first().title = "Renamed";
+  work.notes.last().body = "changed";
+  Note fresh;
+  fresh.id = "new";
+  fresh.body = "marker new";
+  work.notes.prepend(fresh);
+  hits = search();
+  ASSERT_EQ(total, 8);
+  ASSERT_EQ(hits.size(), 8);
+  EXPECT_EQ(hits.at(0).toMap().value("noteId").toString(), "new");
+  EXPECT_EQ(hits.at(1).toMap().value("noteId").toString(), "2");
+  EXPECT_EQ(hits.at(1).toMap().value("label").toString(), "Renamed");
+  EXPECT_EQ(hits.at(1).toMap().value("sub").toString(), QStringLiteral("Project · Notes / follow-ups"));
+  EXPECT_EQ(hits.at(2).toMap().value("profileId").toString(), "home");
+  scope.firstProfile = 0;
+  scope.profileId = "work";
+  scope.kind = "note";
+  scope.id = "0";
+  EXPECT_TRUE(search().isEmpty());
+  EXPECT_EQ(total, 0);
+}
+
 TEST(FullTextNavigation, GroupsByProfileAndDocumentAndStillPagesEveryMatchingSection) {
   const heap::search::FullTextIndex index;
   Profile p;

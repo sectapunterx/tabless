@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 
@@ -43,6 +44,8 @@ struct State {
   QMutex mutex;
   QElapsedTimer clock;
   std::unique_ptr<QFile> file;
+  qint64 written = 0;
+  qint64 skipped = 0;
   QStringList pendingSpans;  // since the last frame/stall line
   qint64 frames = 0;
   qint64 over16 = 0;
@@ -66,11 +69,16 @@ QString ms(qint64 ns) {
 
 // Callers hold the mutex.
 void writeLocked(State& s, const QString& line) {
-  if(s.file) {
-    s.file->write(line.toUtf8());
-    s.file->write("\n");
-    s.file->flush();
+  if(!s.file) {
+    return;
   }
+  constexpr qint64 kLimit = qint64{4} * 1024 * 1024;
+  if(s.written >= kLimit && !line.startsWith(QLatin1String("summary\t"))) {
+    ++s.skipped;
+    return;
+  }
+  const auto bytes = line.toUtf8() + '\n';
+  s.written += std::max<qint64>(0, s.file->write(bytes));
 }
 
 QString takeSpansLocked(State& s) {
@@ -88,7 +96,7 @@ void attach(QQuickWindow* w) {
   State& s = state();
   {
     const QMutexLocker lock(&s.mutex);
-    writeLocked(s, QStringLiteral("window\t%1\t%2").arg(ms(s.clock.nsecsElapsed()), w->title()));
+    writeLocked(s, QStringLiteral("window\t%1").arg(ms(s.clock.nsecsElapsed())));
   }
   // Every slot runs on the thread that emits (the render thread for most):
   // the times are shared under the one mutex.
@@ -219,32 +227,16 @@ class Watcher : public QObject {
 };
 
 QPointer<Watcher> g_watcher;
-QtMessageHandler g_previousHandler = nullptr;
-
-// A scripted scenario (console.log("frame-note: open editor")) marks where it
-// is in the log, so the late frames can be read against what was moving.
-void copyNotes(QtMsgType type, const QMessageLogContext& context, const QString& message) {
-  // tryLock: a message raised while the log itself holds the lock is passed
-  // on, not waited for.
-  State& s = state();
-  if(message.startsWith(QLatin1String("frame-note: ")) && enabled() && s.mutex.tryLock()) {
-    writeLocked(s, QStringLiteral("note\t%1\t%2").arg(ms(s.clock.nsecsElapsed()), message.mid(12)));
-    s.mutex.unlock();
-  }
-  if(g_previousHandler != nullptr) {
-    g_previousHandler(type, context, message);
-  }
-}
-
 bool open(const QString& path) {
   State& s = state();
   const QMutexLocker lock(&s.mutex);
   auto f = std::make_unique<QFile>(path);
-  if(!f->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-    qWarning("Tabless: cannot open HEAP_FRAME_LOG %s", qUtf8Printable(path));
+  if(!f->open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    qWarning("Tabless: HEAP_FRAME_LOG requires a new writable file");
     return false;
   }
   s.file = std::move(f);
+  s.written = s.skipped = 0;
   s.clock.start();
   s.pendingSpans.clear();
   s.frames = s.over16 = s.over33 = s.over50 = s.maxGap = s.stalls = s.maxStall = 0;
@@ -265,12 +257,6 @@ void start(const QString& path) {
   app->installEventFilter(g_watcher);
   // shutdown() runs once however often this is connected.
   QObject::connect(app, &QCoreApplication::aboutToQuit, app, &shutdown);
-  // A second start must not chain the handler to itself.
-  static bool handlerInstalled = false;
-  if(!handlerInstalled) {
-    handlerInstalled = true;
-    g_previousHandler = qInstallMessageHandler(copyNotes);
-  }
 }
 
 }  // namespace
@@ -298,18 +284,19 @@ void shutdown() {
   State& s = state();
   const QMutexLocker lock(&s.mutex);
   writeLocked(s,
-              QStringLiteral("summary\tframes=%1\tover16=%2\tover33=%3\tover50=%4\tmaxGap=%5\tstalls=%6\tmaxStall=%7")
+              QStringLiteral("summary\tframes=%1\tover16=%2\tover33=%3\tover50=%4\tmaxGap=%5\tstalls=%6\tmaxStall=%7\tskipped=%8")
                   .arg(s.frames)
                   .arg(s.over16)
                   .arg(s.over33)
                   .arg(s.over50)
                   .arg(ms(s.maxGap))
                   .arg(s.stalls)
-                  .arg(ms(s.maxStall)));
+                  .arg(ms(s.maxStall))
+                  .arg(s.skipped));
   s.file = nullptr;
 }
 
-Span::Span(const char* name) : m_name(name) {
+Span::Span(trace::Step step, qsizetype count) : m_step(step), m_trace(step, count) {
   if(enabled()) {
     State& s = state();
     const QMutexLocker lock(&s.mutex);
@@ -327,7 +314,10 @@ Span::~Span() {
   if(took < kSpanLogNs) {
     return;
   }
-  const QString name = QString::fromLatin1(m_name);
+  const QString name = QString::fromLatin1(trace::name(m_step));
+  if(s.pendingSpans.size() == 64) {
+    s.pendingSpans.removeFirst();
+  }
   s.pendingSpans.append(name + QChar(' ') + ms(took));
   writeLocked(s, QStringLiteral("span\t%1\t%2\t%3").arg(ms(s.clock.nsecsElapsed()), name, ms(took)));
 }

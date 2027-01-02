@@ -1,8 +1,7 @@
 // DatePickerPopup contract tests (smoke + public API).
 //
 // Covers the picked(date) signal contract, openAt() seeding/anchoring, the
-// month-nav _step() year wrap and the _sameDay() day comparator. The component
-// has no objectNames, so there are no click-driven tests — API level only.
+// month-nav _step() year wrap, pointer selection and the _sameDay() comparator.
 import QtQuick
 import QtQuick.Controls
 import QtTest
@@ -50,6 +49,45 @@ TestCase {
     // Smoke: the popup instantiates standalone against the live module.
     function test_smoke_load() {
         make('import TodoCpp; DatePickerPopup { }');
+    }
+
+    function test_first_open_builds_one_grid_and_reuses_it_with_the_new_date() {
+        const dp = make('import TodoCpp; DatePickerPopup { }');
+        const grid = () => findChild(dp.contentItem, "date-picker-grid");
+        verify(!grid() && !findChild(dp.contentItem, "calendar-date-entry"));
+        dp._step(1);
+        verify(!grid(), "date arithmetic alone does not need a grid");
+        dp.openAt(new Date(2028, 1, 28), host);
+        tryCompare(dp, "opened", true);
+        const initial = grid();
+        verify(!!initial);
+        tryVerify(() => initial.height > 0 && initial.width > 0 && dp.width >= initial.width);
+        keyClick(Qt.Key_Right);
+        compare(dp.selected.getDate(), 29);
+        keyClick(Qt.Key_Escape);
+        tryCompare(dp, "visible", false);
+        dp.openAt(new Date(2028, 2, 4), host);
+        tryCompare(dp, "opened", true);
+        verify(grid() === initial);
+        const days = Array.from(initial.children).filter(item => item.date !== undefined);
+        compare(days.length, dp._weeks * 7);
+        const day = days.find(cell => cell.inMonth && cell.date.getDate() === 15);
+        verify(!!day && day.width > 0 && day.height > 0);
+        let picked = "";
+        dp.picked.connect(d => picked = Qt.formatDate(d, "yyyy-MM-dd"));
+        mouseClick(day);
+        tryCompare(dp, "visible", false);
+        compare(picked, "2028-03-15");
+    }
+
+    function test_direct_open_builds_the_grid_too() {
+        const dp = make('import TodoCpp; DatePickerPopup { }');
+        dp.open();
+        tryCompare(dp, "opened", true);
+        const grid = findChild(dp.contentItem, "date-picker-grid");
+        verify(!!grid);
+        tryVerify(() => grid.visible && grid.height > 0);
+        dp.close();
     }
 
     function test_move_day_preserves_minutes_but_selecting_hour_sets_zero_minutes() {

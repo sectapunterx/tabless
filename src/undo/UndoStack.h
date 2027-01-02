@@ -56,6 +56,12 @@ using Edits = QVector<Edit<T>>;
 // added, removed or actually changed are kept.
 template<class T, class IdFn>
 Edits<T> diff(const QVector<T>& before, const QVector<T>& after, IdFn idOf) {
+  // A note edit typically leaves every other snapshot sharing its storage.
+  // Avoid allocating two indexes for each of those untouched collections.
+  if(before.size() == after.size() && before.constData() == after.constData()) {
+    return {};
+  }
+
   QHash<QString, int> afterIndex;
   afterIndex.reserve(after.size());
   for(int i = 0; i < after.size(); ++i) {

@@ -47,8 +47,8 @@ TestCase {
         compare(nv.viewMode, "rich");
         const source = find(nv, "notesEditor");
         verify(source.visible, "the note's text is not shown");
-        verify(!find(nv, "notes-live").visible, "the in-place block editor still shows");
-        verify(!find(nv, "notesPreview").visible, "rich is one editor, not two panes");
+        compare(find(nv, "notes-live"), null, "rich should not construct a second editor");
+        compare(find(nv, "notesPreview"), null, "the split renderer is only needed on request");
         // Ctrl+A takes the note's text but not its title; again, everything.
         source.forceActiveFocus();
         keySequence(StandardKey.SelectAll);
@@ -121,11 +121,13 @@ TestCase {
             + "## Outcome\n\nFinalReference";
         const nv = open(body);
         const source = find(nv, "notesEditor");
-        const preview = find(nv, "notesPreview");
+        compare(find(nv, "notesPreview"), null);
         source.forceActiveFocus();
         source.cursorPosition = source.length;
         waitForRendering(source);
         nv._switchNoteMode("split");
+        const preview = find(nv, "notesPreview");
+        verify(preview !== null);
         tryVerify(() => preview.visible && preview.count > 30);
         source.forceActiveFocus();
         nv.focusSearch();

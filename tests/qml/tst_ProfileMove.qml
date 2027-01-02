@@ -59,8 +59,9 @@ TestCase {
         preview.beginExport();
         tryCompare(preview, "opened", true);
         const start = findChild(preview.contentItem, "calendar-export-from");
-        const day = findChild(preview.contentItem, "date-picker-today");
         start.clicked();
+        const day = findChild(preview.contentItem, "date-picker-today");
+        verify(!!day);
         tryCompare(day, "visible", true);
         // Model the pending native results without opening a system panel.
         let accepted = 0;
@@ -288,13 +289,47 @@ TestCase {
         tc.win._flushFilters();
     }
 
+    function test_profile_shortcut_and_command_reuse_the_picker_and_expire_on_switch() {
+        const next = tc.other("Choose profile");
+        const rail = findChild(tc.win.contentItem, "sidebar");
+        const previous = AppController.shortcutFor("profile.open");
+        let picker = null;
+        try {
+            verify(AppController.setShortcut("profile.open", "Ctrl+F8"));
+            tc.win.requestActivate();
+            tc.win.focusActiveView();
+            tryCompare(tc.win, "_globalKeysOn", true);
+            tryVerify(() => tc.win._kbd("profile.open").length > 0);
+            keySequence(tc.win._kbd("profile.open"));
+            tryVerify(() => !!findChild(rail.profileSwitcher, "sidebar-profile-picker"));
+            picker = findChild(rail.profileSwitcher, "sidebar-profile-picker");
+            tryCompare(picker, "opened", true);
+            const search = findChild(picker.contentItem, "sidebar-profile-search");
+            tryCompare(search, "activeFocus", true);
+            keyClick(Qt.Key_Q);
+            tryCompare(search, "text", "q");
+            keyClick(Qt.Key_Escape);
+            tryCompare(picker, "visible", false);
+            tc.win.runCommand("profile.open");
+            tryCompare(picker, "opened", true);
+            compare(search.text, "");
+            AppController.activeProfileId = next;
+            tryCompare(picker, "visible", false);
+            picker.choose(0);
+            compare(AppController.activeProfileId, next);
+        } finally {
+            if (picker) picker.close();
+            AppController.setShortcut("profile.open", previous);
+        }
+    }
+
     function test_long_profile_choices_page_while_empty_and_keep_text_navigation() {
         for (let i = 0; i < 6; ++i)
             tc.other("Move team with a long shared prefix " + i);
         const id = tc.mk("Choose a profile");
         const sw = createTemporaryQmlObject('import TodoCpp; ProfileSwitcher { width: 180 }', tc.win.contentItem);
         const dlg = createTemporaryQmlObject('import TodoCpp; ProfileMoveDialog {}', tc.win.contentItem);
-        const picker = findChild(sw, "sidebar-profile-picker");
+        let picker = null;
         function checkNavigation(list, search) {
             tryVerify(() => search.activeFocus && list.count > 2);
             keyClick(Qt.Key_Home);
@@ -318,8 +353,12 @@ TestCase {
             keyClick(Qt.Key_Escape);
         }
         try {
+            verify(!findChild(sw, "sidebar-profile-picker"));
             sw.openMenu();
+            picker = findChild(sw, "sidebar-profile-picker");
+            verify(!!picker);
             tryCompare(picker, "opened", true);
+            verify(!findChild(sw, "profile-delete-dialog"));
             checkNavigation(findChild(picker.contentItem, "sidebar-profile-list"),
                             findChild(picker.contentItem, "sidebar-profile-search"));
             tryCompare(picker, "visible", false);
@@ -330,7 +369,7 @@ TestCase {
             tryCompare(dlg, "visible", false);
             verify(!!AppController.taskById(id).id);
         } finally {
-            picker.close();
+            if (picker) picker.close();
             dlg.close();
             AppController.deleteTask(id);
         }
@@ -486,7 +525,7 @@ TestCase {
         if ((AppController.profiles || []).length > 1) skip("the test profile has several profiles");
         const id = tc.mk("lonely " + Date.now());
         tc.win.moveToProfile([id]);
-        verify(!findChild(tc.win, "profile-move-dialog").opened);
+        verify(!findChild(tc.win, "profile-move-dialog")?.opened);
         AppController.deleteTask(id);
     }
 

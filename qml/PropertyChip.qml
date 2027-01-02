@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import TodoCpp
 
@@ -51,10 +52,13 @@ Item {
     // The parent can compress a chip below its preferred width. Measure
     // without the layout, then let only the value shrink. Otherwise Row
     // centres the full caption outside a narrow filter and over its neighbour.
+    readonly property int _iconSize: root.small ? Theme.iconSize - 4 : Theme.iconSize - 2
+    readonly property int _ringSize: root.small ? Theme.iconSize - 2 : Theme.iconSize - 1
+    readonly property real _removeSpace: root._inlineRemove ? Theme.iconSize + Theme.spXs : 0
     readonly property real _sideSpace: 2 * Theme.spMd
-                + (root.ring.length && Style.fills ? statusRing.size + Theme.spXs : 0)
-                + (root.icon.length ? leading.size + Theme.spXs : 0)
-                + (root._inlineRemove ? Theme.iconSize + Theme.spXs : 0)
+                + (root.ring.length && Style.fills ? root._ringSize + Theme.spXs : 0)
+                + (root.icon.length ? root._iconSize + Theme.spXs : 0)
+                + root._removeSpace
     readonly property real _keySpace: root.key.length ? Math.ceil(keyText.implicitWidth) + Theme.spXs : 0
     readonly property bool _showKey: root.key.length > 0 && width >= _sideSpace + _keySpace
                 + Math.min(Math.ceil(valueText.implicitWidth), Theme.px(42))
@@ -125,20 +129,24 @@ Item {
             font.family: Theme.fontUi
             font.pixelSize: root.small ? Theme.fsXs : Theme.fsSm
         }
-        Icon {
-            id: leading
-            visible: root.icon.length > 0
+        Loader {
+            active: root.icon.length > 0
+            visible: active
             anchors.verticalCenter: parent.verticalCenter
-            name: root.icon
-            size: root.small ? Theme.iconSize - 4 : Theme.iconSize - 2
-            color: Theme.textMuted
+            sourceComponent: Icon {
+                name: root.icon
+                size: root._iconSize
+                color: Theme.textMuted
+            }
         }
-        StatusRing {
-            id: statusRing
-            visible: root.ring.length > 0 && Style.fills
+        Loader {
+            active: root.ring.length > 0 && Style.fills
+            visible: active
             anchors.verticalCenter: parent.verticalCenter
-            category: root.ring
-            size: root.small ? Theme.iconSize - 2 : Theme.iconSize - 1
+            sourceComponent: StatusRing {
+                category: root.ring
+                size: root._ringSize
+            }
         }
         Text {
             id: valueText
@@ -155,47 +163,44 @@ Item {
             font.pixelSize: root.small ? Theme.fsXs : Theme.fsSm
             font.weight: root.add || root.outlined ? Theme.fwBody : Theme.fwTitle
         }
-        Item {
-            visible: root._inlineRemove
+        Loader {
+            active: root._inlineRemove
+            visible: active
             anchors.verticalCenter: parent.verticalCenter
-            width: Theme.iconSize
-            height: Theme.iconSize
-            Icon {
-                anchors.centerIn: parent
-                name: "close"
-                size: Theme.iconSize - 4
-                color: removeArea.hovered ? Theme.text : Theme.textDim
-                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-            }
-            ClickArea {
-                id: removeArea
-                label: I18n.t("chip.remove") + " · " + area.label
-                onActivated: root.removed()
-            }
+            sourceComponent: RemoveButton { badge: false }
         }
     }
-    Rectangle {
-        objectName: "chip-remove-badge"
-        visible: root.removable && root.removeOnHover
-                 && (area.hovered || badgeArea.hovered || area.activeFocus || badgeArea.activeFocus)
-        width: Theme.iconSize
-        height: Theme.iconSize
-        radius: width / 2
+
+    Loader {
+        active: root.removable && root.removeOnHover
         x: root.width - width / 2 - Theme.sp2xs
         y: -height / 2 + Theme.sp2xs
         z: 2
-        color: Theme.panel3
-        border.width: 1
+        sourceComponent: RemoveButton { badge: true }
+    }
+
+    // Only removable chips need an extra hit target. Switching between
+    // inline and floating controls also resets the old target's hover.
+    component RemoveButton: Rectangle {
+        id: button
+        required property bool badge
+        objectName: button.badge ? "chip-remove-badge" : "chip-remove-inline"
+        implicitWidth: Theme.iconSize
+        implicitHeight: Theme.iconSize
+        visible: !button.badge || area.hovered || removeArea.hovered || area.activeFocus || removeArea.activeFocus
+        radius: width / 2
+        color: button.badge ? Theme.panel3 : "transparent"
+        border.width: button.badge ? 1 : 0
         border.color: Theme.chipBorder
         Icon {
             anchors.centerIn: parent
             name: "close"
-            size: Theme.iconSize - 6
-            color: badgeArea.hovered ? Theme.text : Theme.textDim
+            size: Theme.iconSize - (button.badge ? 6 : 4)
+            color: removeArea.hovered ? Theme.text : Theme.textDim
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         }
         ClickArea {
-            id: badgeArea
+            id: removeArea
             label: I18n.t("chip.remove") + " · " + area.label
             onActivated: root.removed()
         }

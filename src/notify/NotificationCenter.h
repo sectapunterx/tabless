@@ -152,6 +152,8 @@ class NotificationCenter : public QObject {
     QString text;
     QString hint;  // right column: the key, or the timer
     bool enabled = true;
+
+    bool operator==(const TrayItem&) const = default;
   };
 
   virtual bool trayAvailable() const {

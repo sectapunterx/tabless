@@ -242,12 +242,12 @@ var ITEMS = [
     ["about", "row", "settings.about.updates"],
     ["about", "row", "settings.about.feature"],
     ["about", "row", "settings.about.whatsNew"],
+    ["about", "row", "settings.about.logs"],
     ["about", "row", "settings.about.licenses"],
     ["about", "row", "settings.about.version"],
     ["about", "row", "settings.about.channel"],
     ["about", "row", "settings.about.storage"],
     ["about", "row", "settings.about.engine"],
-    ["about", "row", "settings.about.logs"],
 ];
 
 // The registry also feeds background sync. Keep the display order local to
@@ -271,6 +271,8 @@ var SYNONYMS = {
     "settings.sync.status": ["синхронизировать", "синхронизировать сейчас", "состояние синхронизации", "sync now", "sync status"],
     "settings.sync.group": ["синхронизировать данные", "синхронизация данных", "синхронизация через git", "git sync", "sync data"],
     "settings.about.updates": ["обновить приложение", "обновить tabless", "обновление приложения", "проверить обновления", "update app", "check for updates"],
+    "settings.about.logs": ["диагностика", "запись", "логи", "журнал", "производительность", "тормозит", "зависает",
+                            "diagnostics", "recording", "logs", "performance", "slow", "freeze", "trace"],
     "settings.notif.quietHours": ["не беспокоить", "тишина", "do not disturb", "dnd"],
     "settings.notif.desktopNotif": ["уведомление", "напоминание", "напоминания", "reminder", "reminders", "пуш", "push"],
     "settings.cal.ics": ["CalDAV", "Outlook", "ics", "iCalendar", "подписки", "подключить календарь", "Google Calendar", "Google Календарь", "подписка на календарь", "calendar subscription"],
@@ -482,9 +484,13 @@ function build(i18n, lang, catalog, shortcuts, statusSources = "", trayAvailable
         ["app.report", "settings.jump.report", "palette.kw.report"]
     ]) {
         const also = i18n.t(words);
+        // Diagnostics has a dedicated setting. Keep issue reporting as a
+        // secondary match for that keyword, as in the command palette.
+        const actions = also.split(" ").filter(word => command !== "app.report" ||
+                                               !SYNONYMS["settings.about.logs"].includes(word));
         out.push({id: "action:" + command, command, kind: "action", key: "",
                   section: "general", title: i18n.t(label), titleEn: _en(i18n, label),
-                  hint: "", hintEn: "", aliases: also.split(" ").concat(
+                  hint: "", hintEn: "", aliases: actions.concat(
                     command === "workspace.customize" ? ["рабочее пространство", "workspace studio"] : []),
                   also});
     }
@@ -612,6 +618,29 @@ function itemMatches(item, q) {
     if (q.length === 0) return false;
     return textMatches(q, item.title, item.titleEn) || textMatches(q, item.hint, item.hintEn)
         || textMatches(q, item.also, item.hintTerms) || keyMatches(item, q) || !!termMatch(item, terms(q));
+}
+
+// A single-word destination must start with the typed text. Keep page
+// order and each item's qualified aliases, but only visit relevant settings
+// as the user types. A multi-word intent can start with any of its terms.
+function destinationIndex(items) {
+    const prefixes = new Map();
+    for (const item of items) {
+        for (const name of [item.title, item.titleEn].concat(item.aliases || [])) {
+            const prefix = norm(name).slice(0, 3);
+            if (prefix.length < 3) continue;
+            const bucket = prefixes.get(prefix);
+            if (!bucket) prefixes.set(prefix, [item]);
+            else if (bucket[bucket.length - 1] !== item) bucket.push(item);
+        }
+    }
+    return {items, prefixes};
+}
+
+function indexedDestinations(index, query) {
+    const q = norm(query);
+    const candidates = terms(q).length ? index.items : index.prefixes.get(q.slice(0, 3));
+    return candidates ? destinations(candidates, query) : [];
 }
 
 // Ctrl+K reuses the same catalogue, but should not turn every casual

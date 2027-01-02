@@ -247,10 +247,40 @@ instances. Launching Tabless again with the same folder normally brings
 the existing window to the front. Use a different `--data-dir` to run a
 separate workspace alongside it.
 
+### Performance diagnostics and bug reports
+
+If an action feels slow, open **Settings → About → Logs → Diagnostics…**.
+Start a recording, repeat the action and stop it from the sidebar or the
+same dialog. Check the slowest operations before deciding whether to save
+a JSON report. Tabless keeps the last 4,096 events in memory, counts any
+earlier events it had to drop and stops automatically after ten minutes.
+Clearing a recording or quitting discards the in-memory copy. A file you
+saved stays where you put it.
+
+The report contains fixed operation names, elapsed times, counts and
+result codes, including HTTP status and Qt network error numbers. It also
+identifies the Tabless version, Qt version and operating system family.
+It excludes request URLs, headers, response bodies, file paths, project
+and account names, ticket IDs, note text and clipboard contents. Recording
+is off by default. Tabless never uploads this file or attaches it to an
+issue automatically.
+
+**Open logs folder** opens `logs/technical/` under the data folder.
+`tabless.log` records technical event codes, severity and UTC time. It
+rotates at 1 MiB and retains up to five older files. Under load the
+bounded queue reports dropped messages. The issue form can include a
+short technical excerpt from this session and the recovery journal.
+Review the preview, including anything you type, before opening GitHub.
+
+Logs from older versions outside `logs/technical/` may contain private
+information. Do not share the entire data folder. Logs you deliberately
+paste, pipe or import into notes are your own documents and stay separate
+from diagnostics.
+
 ### When state.json can't be used
 
 Check the storage banner before continuing. Recovery details are recorded
-in `logs/recovery.log`.
+in `logs/technical/recovery.log`.
 
 - **Locked or unreadable.** After a short retry period Tabless opens a
   read-only session with the newest usable backup or an empty workspace.

@@ -396,6 +396,15 @@ struct Profile {
   bool operator==(const Profile&) const = default;
 };
 
+namespace heap::model {
+// Notes and events historically resolve duplicate IDs to their first row.
+// One active editor only needs a row hint. Build the map on varied lookups.
+struct FirstRowIndex {
+  std::optional<int> recent;
+  QHash<QString, int> rows;
+};
+}  // namespace heap::model
+
 // Notes, without their bodies.
 //
 // A note list showing fifty notes would otherwise carry fifty documents across
@@ -443,6 +452,7 @@ class NoteModel : public QAbstractListModel {
 
  private:
   QVector<Note> m_items;
+  mutable heap::model::FirstRowIndex m_index;
 };
 
 // Doc pages, without their bodies — for the same reason NoteModel omits them.
@@ -674,8 +684,8 @@ class TaskModel : public QAbstractListModel {
   ChangeObserver m_observer;
   QSet<QString> m_pushing;               // task ids with a push in flight
   QHash<QString, QString> m_pushErrors;  // task id → the tracker's last refusal
-  // indexOfId's id→row map, rebuilt lazily whenever rows are added, removed or
-  // replaced wholesale. Mutable so the lookup can stay const.
+  // indexOfId's id→row map. upsert extends it on append. insertAt,
+  // removeById and reset leave the next lookup to rebuild shifted rows.
   mutable QHash<QString, int> m_index;
   mutable bool m_indexDirty = true;
   // searchTextAt()'s per-row haystacks, parallel to m_items. A null entry has
@@ -738,6 +748,7 @@ class EventModel : public QAbstractListModel {
 
  private:
   QVector<CalEvent> m_items;
+  mutable heap::model::FirstRowIndex m_index;
 };
 
 class PersonModel : public QAbstractListModel {

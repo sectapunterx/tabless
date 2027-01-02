@@ -65,16 +65,50 @@ Item {
     // What the shell's keys act on (step, moves): the grid on screen.
     readonly property var calendarView: root.zoom === "month" ? monthLoader.item : gridLoader.item
     function step(dir) { if (root.calendarView) root.calendarView.step(dir); }
-    function _activateZoom() {
-        if (root.zoom === "month") monthLoader.active = true;
-        else gridLoader.active = true;
+    // Keep each visited grid and its scroll position, but only give new
+    // dates and filters to the grid in use. In particular leaving Day for
+    // Month must not build seven days in the hidden grid.
+    // Moving the cursor must not republish layers and priority filters:
+    // reevaluating those var bindings can invalidate every cell on Qt 6.9.
+    readonly property var _inputs: ({
+        zoom: root.zoom, today: AppController.today,
+        search: root.searchText, priorities: root.prioritiesFilter,
+        archived: root.showArchived, layers: Theme.calendarLayers
+    })
+    property bool _ready: false
+    component ZoomLoader: Loader {
+        anchors.fill: parent
+        active: false
+        property var inputs
+        property date day
+        function activate(snapshot: var) {
+            day = AppController.selectedDate;
+            if (inputs !== snapshot) inputs = snapshot;
+            if (!active) active = true;
+        }
     }
-    onZoomChanged: { tray.armedId = ""; tray.cancelDrag(); root._activateZoom(); }
-    Component.onCompleted: root._activateZoom()
-    onActiveViewChanged: if (!activeView) tray.armedId = ""
+    function _activateZoom() {
+        if (root._inputs.zoom === "month") monthLoader.activate(root._inputs);
+        else gridLoader.activate(root._inputs);
+    }
+    on_InputsChanged: if (root._ready && root.activeView) root._activateZoom()
+    onZoomChanged: { tray.armedId = ""; tray.cancelDrag(); }
+    Component.onCompleted: {
+        root._ready = true;
+        root._activateZoom();
+    }
+    onActiveViewChanged: {
+        if (!activeView) tray.armedId = "";
+        else if (root._ready) root._activateZoom();
+    }
     Connections {
         target: AppController
         function onActiveProfileChanged() { tray.armedId = ""; }
+        function onSelectedDateChanged() {
+            if (!root._ready || !root.activeView) return;
+            if (root.zoom === "month") monthLoader.day = AppController.selectedDate;
+            else gridLoader.day = AppController.selectedDate;
+        }
     }
 
     // The sprints ending inside the grid's range: the week (or day) from its
@@ -330,17 +364,13 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Loader {
+                ZoomLoader {
                     id: gridLoader
-                    anchors.fill: parent
-                    active: false
                     visible: root.zoom !== "month"
                     sourceComponent: gridComp
                 }
-                Loader {
+                ZoomLoader {
                     id: monthLoader
-                    anchors.fill: parent
-                    active: false
                     visible: root.zoom === "month"
                     sourceComponent: monthComp
                 }
@@ -378,11 +408,13 @@ Item {
         WeekView {
             activeView: root.activeView && root.zoom !== "month"
             chrome: false
-            zoom: root.zoom === "day" ? "day" : "week"
-            searchText: root.searchText
-            prioritiesFilter: root.prioritiesFilter
-            showArchived: root.showArchived
-            layers: Theme.calendarLayers
+            zoom: gridLoader.inputs.zoom
+            anchorDate: gridLoader.day
+            filterDay: gridLoader.inputs.today
+            searchText: gridLoader.inputs.search
+            prioritiesFilter: gridLoader.inputs.priorities
+            showArchived: gridLoader.inputs.archived
+            layers: gridLoader.inputs.layers
             sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
             emptyAction: root.emptyAction
             onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)
@@ -405,10 +437,12 @@ Item {
         MonthView {
             activeView: root.activeView && root.zoom === "month"
             chrome: false
-            searchText: root.searchText
-            prioritiesFilter: root.prioritiesFilter
-            showArchived: root.showArchived
-            layers: Theme.calendarLayers
+            anchorDate: monthLoader.day
+            filterDay: monthLoader.inputs.today
+            searchText: monthLoader.inputs.search
+            prioritiesFilter: monthLoader.inputs.priorities
+            showArchived: monthLoader.inputs.archived
+            layers: monthLoader.inputs.layers
             sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
             emptyAction: root.emptyAction
             onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)

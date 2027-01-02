@@ -103,6 +103,9 @@ TestCase {
         tryVerify(() => due.visible && !plan.visible);
         compare(marker.name, "flag");
         verify(due.overdue);
+        compare(card._scheduleMore, "");
+        verify(!findChild(card, "tc-scheduled-more"), "a compact card built its hidden details");
+        card.cursored = true;
         compare(findChild(card, "tc-scheduled-more").label, "");
         card.destroy();
     }
@@ -126,6 +129,56 @@ TestCase {
         card.task = Object.assign({}, card.task, { scheduledHasTime: false });
         tryVerify(() => extra.visible);
         compare(extra.text, I18n.t("list.plan").arg(I18n.t("task.due.today")));
+        card.destroy();
+    }
+
+    function test_reuse_loads_only_the_visible_task_facts() {
+        mouseMove(host, host.width - 1, host.height - 1);
+        const card = make({ desc: "", checklist: ({}) });
+        const plain = card.task;
+        verify(!findChild(card, "tc-meta"));
+        verify(!findChild(card, "tc-has-notes"));
+        verify(!findChild(card, "tc-plan-step"));
+        verify(!findChild(card, "mr-dot-ci"));
+        verify(!findChild(card, "tc-quick-done"));
+
+        card.task = Object.assign({}, plain, {
+            deadline: dayFromToday(2), scheduledAt: dayFromToday(1), local: { notes: true }
+        });
+        verify(findChild(card, "tc-due").visible);
+        verify(!findChild(card, "tc-scheduled").visible);
+        verify(findChild(card, "tc-has-notes"));
+        card.task = Object.assign({}, plain, { id: "CALM-2" });
+        tryVerify(() => !findChild(card, "tc-meta") && !findChild(card, "tc-has-notes"));
+        compare(card._scheduleMore, "");
+
+        card.task = Object.assign({}, plain, { isTiming: true });
+        verify(findChild(card, "tc-timer").visible);
+        card.task = Object.assign({}, plain, { recurrence: "daily" });
+        verify(findChild(card, "tc-repeat-mark").visible);
+        verify(!findChild(card, "tc-timer").visible);
+        card.task = plain;
+        tryVerify(() => !findChild(card, "tc-meta"));
+        card.destroy();
+    }
+
+    function test_first_hover_has_a_target_without_moving_the_card() {
+        mouseMove(host, host.width - 1, host.height - 1);
+        const card = make();
+        const actions = findChild(card, "tc-quick-actions");
+        tryVerify(() => card.height > 0 && actions.height > 0);
+        const before = [card.height, actions.x, actions.y, actions.height];
+        mouseMove(card, card.width / 2, card.height / 2);
+        if (!card.hovered) {
+            card.destroy();
+            skip("no synthetic hover on this platform");
+        }
+        const toggle = findChild(card, "tc-quick-details");
+        verify(toggle && toggle.visible && toggle.enabled);
+        verify(toggle.width > 0 && toggle.height > 0);
+        compare([card.height, actions.x, actions.y, actions.height], before);
+        mouseClick(toggle);
+        tryVerify(() => card.detailsOpen);
         card.destroy();
     }
 
@@ -170,8 +223,13 @@ TestCase {
         const details = findChild(card, "tc-details");
         const excerpt = findChild(card, "tc-excerpt");
         const check = findChild(card, "tc-checklist");
+        verify(!findChild(card, "tc-badge"));
+        verify(!findChild(card, "tc-ci-chip"));
+        verify(!findChild(card, "tc-dashed"));
         const rest = card.height;
         card.cursored = true;
+        const chip = findChild(card, "tc-ci-chip");
+        verify(!!chip);
         tryVerify(function () { return details.visible && details.height > 0; }, 2000, "details did not open");
         tryVerify(function () { return excerpt.visible && check.visible; }, 2000);
         compare(excerpt.text.indexOf("Second line"), -1, "only the first line of the description");
@@ -179,6 +237,8 @@ TestCase {
         tryVerify(function () { return card.height > rest; }, 2000, "the card did not grow");
         card.cursored = false;
         tryVerify(function () { return !details.visible; }, 2000, "details did not close");
+        card.cursored = true;
+        compare(findChild(card, "tc-ci-chip"), chip, "returning with the keyboard rebuilt the same controls");
         card.destroy();
     }
 

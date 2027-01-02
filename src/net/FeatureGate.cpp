@@ -186,25 +186,11 @@ Change noteAnswer(FeatureRecord& r, int httpStatus, const QString& host, qint64 
   return Change::None;
 }
 
-QString pauseLogLine(const QString& feature, const FeatureRecord& r) {
-  QString what;
-  if(r.lastStatus > 0) {
-    what = QStringLiteral("HTTP %1").arg(r.lastStatus);
-  } else if(r.lastStatus == 0) {
-    what = QStringLiteral("no answer (network or timeout)");
-  } else {
-    what = QStringLiteral("command failed");
+QString pauseLogLine(const FeatureRecord& r) {
+  if(r.lastStatus >= 100 && r.lastStatus <= 599) {
+    return QStringLiteral("sync.paused-http-%1").arg(r.lastStatus);
   }
-  QString line = QStringLiteral("feature %1 paused: %2 × %3 since %4")
-                     .arg(feature)
-                     .arg(r.failures)
-                     .arg(what, r.firstFailureAt.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
-  if(!r.host.isEmpty()) {
-    line += QStringLiteral(" on host ") + r.host;
-  }
-  line += r.pause == PauseKind::NoAccess ? QStringLiteral(" (no access); no requests until a probe in 24 h")
-                                         : QStringLiteral("; no requests until a probe in 24 h");
-  return line;
+  return r.lastStatus < 0 ? QStringLiteral("sync.paused-command") : QStringLiteral("sync.paused-network");
 }
 
 FeatureGate& FeatureGate::instance() {
@@ -291,7 +277,7 @@ bool FeatureGate::allow(const QString& feature, bool backoff) {
     return false;
   }
   if(d == Decision::Probe) {
-    qInfo().noquote() << QStringLiteral("feature %1 paused: one quiet probe").arg(feature);
+    qInfo("sync.probe");
   }
   noteAttempt(*it, d, t);
   if(it->paused()) {
@@ -330,21 +316,16 @@ void FeatureGate::report(const QString& feature, int httpStatus, const QString& 
 void FeatureGate::apply(const QString& feature, Change c) {
   switch(c) {
     case Change::Paused:
-      qWarning().noquote() << pauseLogLine(feature, m_records.value(feature));
+      qWarning().noquote() << pauseLogLine(m_records.value(feature));
       emit paused(feature);
       emit changed();
       break;
-    case Change::StillPaused: {
-      const FeatureRecord r = m_records.value(feature);
-      qInfo().noquote() << QStringLiteral("feature %1 still failing (%2); next probe at %3")
-                               .arg(feature,
-                                    r.lastStatus > 0 ? QStringLiteral("HTTP %1").arg(r.lastStatus) : QStringLiteral("no answer"),
-                                    r.nextProbeAt.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+    case Change::StillPaused:
+      qInfo("sync.still-paused");
       emit changed();
       break;
-    }
     case Change::Resumed:
-      qInfo().noquote() << QStringLiteral("feature %1 works again; requests resumed").arg(feature);
+      qInfo("sync.resumed");
       emit resumed(feature);
       emit changed();
       break;

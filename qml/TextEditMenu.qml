@@ -96,6 +96,9 @@ AppMenu {
     readonly property bool _hasSelection: !!menu.editor && menu.editor.selectionEnd > menu.editor.selectionStart
     property bool _hasAttachment: false
     onAboutToShow: {
+        // Avoid allocating a full command list for every text field until
+        // the first context click. Add the rows before positioning the menu.
+        if (!menu.commands.item) menu.commands.setSource("TextEditCommands.qml", {host: menu});
         menu._hasAttachment = menu.interceptPaste && menu._editable && !menu._secret
             && !menu.editor.canPaste && AppController.clipboardHasAttachment();
         if (menu.markdown && !menu._secret) {
@@ -119,6 +122,11 @@ AppMenu {
     }
     readonly property bool _secret: !!menu.editor && menu.editor.echoMode !== undefined && menu.editor.echoMode !== TextInput.Normal
 
+    function pastePlain() {
+        if (menu.markdown && typeof menu.markdown.pastePlainLines === "function" && menu.markdown.pastePlainLines()) return;
+        menu.editor.paste();
+    }
+
     function editHistory(redo: bool) {
         if (menu.markdown && typeof menu.markdown.textHistory === "function" && menu.markdown.textHistory(redo)) return;
         if (redo) menu.editor.redo();
@@ -127,7 +135,5 @@ AppMenu {
 
     // Even deferred menus contribute to the object's creation stack in Qt
     // 6.9. Load the command rows as their own component, once per menu.
-    readonly property Loader commands: Loader {
-        Component.onCompleted: setSource("TextEditCommands.qml", {host: menu})
-    }
+    readonly property Loader commands: Loader {}
 }

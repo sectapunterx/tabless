@@ -49,6 +49,118 @@ TestCase {
         compare(icons[0].opacity, 0, "hover icons show at rest");
     }
 
+    function test_hidden_estimates_refresh_once_for_edits_and_membership_changes() {
+        const status = AppController.statuses[0].id;
+        const probe = "estimateprobe" + Date.now();
+        const seeded = [];
+        function add(minutes) {
+            const draft = AppController.newTaskDraft(status);
+            draft._isNew = true;
+            draft.title = probe + " " + minutes;
+            draft.estimateMinutes = minutes;
+            verify(AppController.saveTask(draft));
+            seeded.push(draft.id);
+        }
+        try {
+            add(25);
+            const board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
+            board.searchText = probe;
+            tryVerify(() => board.columnAt(0)?.estimate.minutes === 25);
+            const col = board.columnAt(0);
+            let updates = 0;
+            col.estimateChanged.connect(() => ++updates);
+            board.activeView = false;
+            const task = AppController.taskById(seeded[0]);
+            task.estimateMinutes = 50;
+            verify(AppController.saveTask(task));
+            add(35);
+            tryCompare(col, "visibleCount", 2);
+            wait(50);
+            compare(updates, 0);
+            compare(col.estimate.minutes, 25);
+            board.activeView = true;
+            tryVerify(() => col.estimate.minutes === 85);
+            wait(50);
+            compare(updates, 1);
+            const sameCount = AppController.taskById(seeded[0]);
+            sameCount.estimateMinutes = 10;
+            verify(AppController.saveTask(sameCount));
+            tryVerify(() => col.estimate.minutes === 45);
+        } finally {
+            for (const id of seeded) AppController.deleteTask(id);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_one_column_menu_follows_the_column_and_closes_if_removed() {
+        const board = openEmptyColumns(createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host));
+        verify(!board._columnMenuHost);
+        verify(!findChild(board, "related-issue-dialog"));
+        const n = AppController.statuses.length;
+        const first = AppController.statuses[0].id;
+        AppController.addStatus("Menu lifecycle probe", "");
+        const added = AppController.statuses[n].id;
+        try {
+            board.openColumnMenu(board.columnAt(0), null, false);
+            const menus = board._columnMenuHost;
+            verify(!!menus);
+            tryCompare(menus, "headerVisible", true);
+            verify(board.dialogOpen);
+            compare(menus.target.statusId, first);
+            keyClick(Qt.Key_Escape);
+            tryCompare(menus, "showing", false);
+
+            board.openColumnMenu(board.columnAt(n), null, false);
+            compare(board._columnMenuHost, menus);
+            tryCompare(menus, "headerVisible", true);
+            compare(menus.target.statusId, added);
+            AppController.moveStatus(added, 0);
+            tryCompare(menus.target, "index", 0);
+            verify(menus.valid());
+            compare(menus.target.statusId, added);
+            const shown = name => all(tc.Overlay.overlay, name, []).find(row => row.visible);
+            tryVerify(() => !!shown("col-menu-stage"));
+            const stage = shown("col-menu-stage");
+            mouseClick(stage);
+            tryVerify(() => !menus.headerVisible && !!shown("col-stage-todo"));
+            keyClick(Qt.Key_Left);
+            tryVerify(() => menus.headerVisible && stage.activeFocus);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !menus.headerVisible && !!shown("col-stage-todo"));
+
+            AppController.deleteStatus(added, first);
+            tryCompare(menus, "showing", false);
+            verify(!menus.valid());
+            verify(!menus.target);
+            verify(!board.dialogOpen);
+            compare(AppController.statuses[0].id, first);
+        } finally {
+            if (AppController.statuses.some(s => s.id === added)) AppController.deleteStatus(added, first);
+            AppController.clearPendingUndo();
+        }
+    }
+
+    function test_column_body_menu_never_crosses_profiles() {
+        const owner = AppController.activeProfileId;
+        const other = AppController.createProfile("Board menu boundary");
+        verify(other && other !== owner);
+        try {
+            AppController.activeProfileId = owner;
+            const board = openEmptyColumns(createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host));
+            board.openColumnMenu(board.columnAt(0), null, true);
+            const menus = board._columnMenuHost;
+            tryCompare(menus, "showing", true);
+            verify(menus.valid());
+            AppController.activeProfileId = other;
+            tryCompare(menus, "showing", false);
+            verify(!menus.valid());
+            verify(!menus.target);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(other);
+        }
+    }
+
     function test_column_limits_keep_invalid_input_until_corrected() {
         const board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
         const column = AppController.statuses.find(s => s.id !== "done");
@@ -57,7 +169,9 @@ TestCase {
         try {
             for (const kind of ["archive", "wip"]) {
                 const archive = kind === "archive";
-                const dialog = Array.from(board.data).find(item => item.objectName === kind + "-popup");
+                verify(!findChild(board, kind + "-popup"));
+                const dialog = board.limitDialog(archive);
+                compare(dialog.objectName, kind + "-popup");
                 const read = () => archive ? AppController.statusArchiveDays(column.id)
                                            : AppController.statuses.find(s => s.id === column.id).wip || 0;
                 const initial = read();

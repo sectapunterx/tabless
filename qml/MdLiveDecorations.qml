@@ -150,8 +150,6 @@ Item {
     }
 
     FontMetrics { id: fm; font: root.editor.font }
-    // Off-screen, only to reach the clipboard (as MdView's code blocks do).
-    TextEdit { id: clipboardHelper; visible: false }
 
     // Single O(N) pass splits decorations into typed per-kind pools so scrolling
     // updates bindings on existing delegates instead of tearing down Loaders.
@@ -629,9 +627,11 @@ Item {
                     id: copyArea
                     label: I18n.t("notes.code.copy")
                     onActivated: {
-                        clipboardHelper.text = codeHeaderDeco.modelData.code;
-                        clipboardHelper.selectAll();
-                        clipboardHelper.copy();
+                        const block = codeHeaderDeco.modelData;
+                        const code = block.code === undefined && root.highlighter
+                            ? root.highlighter.fencedCode(block.start) : block.code;
+                        if (!code) return;
+                        AppController.copyToClipboard(code);
                         copyText.copied = true;
                         copiedReset.restart();
                     }

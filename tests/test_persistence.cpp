@@ -182,6 +182,118 @@ TEST_F(PersistenceTest, UntitledNotesAreNamedAfterTheirTextOnLoad) {
   EXPECT_EQ(title("note-named"), QStringLiteral("Recipes"));
 }
 
+TEST_F(PersistenceTest, LegacyTitlesResolveAmbiguousLinksInNotebookOrder) {
+  const QString old = QStringLiteral("Untitled note");
+  constexpr int count = 1000;
+  {
+    AppController app;
+    QVector<Note> notes;
+    for(int i = 0; i < count; ++i) {
+      Note n;
+      n.id = QStringLiteral("entry-%1").arg(i);
+      n.title = old;
+      n.folder = QStringLiteral("Inbox");
+      n.body = QStringLiteral("# Build %1\n[[Unrelated]]").arg(i);
+      notes.append(n);
+    }
+    Note reader;
+    reader.id = QStringLiteral("reader");
+    reader.title = QStringLiteral("Reader");
+    reader.body = QStringLiteral("[[inbox/Untitled note#History|open]]");
+    notes.append(reader);
+    app.notes()->reset(notes);
+    app.setCrumbUser(QStringLiteral("arm-save"));
+    app.flushSave();
+  }
+  AppController app;
+  const auto& notes = app.notes()->items();
+  ASSERT_EQ(notes.size(), count + 1);
+  for(int i = 0; i < count; ++i) {
+    const auto& n = notes.at(i);
+    EXPECT_EQ(n.id, QStringLiteral("entry-%1").arg(i));
+    EXPECT_EQ(n.title, i == count - 1 ? old : QStringLiteral("Build %1").arg(i));
+    EXPECT_EQ(n.body, QStringLiteral("# Build %1\n[[Unrelated]]").arg(i));
+  }
+}
+
+TEST_F(PersistenceTest, LegacyTitlesRespectNoteTaskAndDocLinks) {
+  const QString old = QStringLiteral("Untitled note");
+  const QString ru = QStringLiteral("Без названия");
+  {
+    AppController app;
+    QVector<Note> notes;
+    const auto add = [&](const QString& id, const QString& title, const QString& body) {
+      Note n;
+      n.id = id;
+      n.title = title;
+      n.folder = id;
+      n.body = body;
+      notes.append(n);
+    };
+    add("pinned", old, "Keep note link");
+    add("self", old, "Self link\n[[id:self]]");
+    add("code", old, "Inside code");
+    add("work", old, "Keep task description link");
+    add("local", ru, "Keep local task note link");
+    add("docs", old, "Keep page link");
+    add("stable", old, "Stable id");
+    add("reader", "Reader", "[[id:pinned]]\n`[[code/Untitled note]]`");
+    app.notes()->reset(notes);
+    Task task;
+    task.id = QStringLiteral("APP-19");
+    task.title = QStringLiteral("Test scheduling");
+    task.status = QStringLiteral("todo");
+    task.desc = QStringLiteral("[[WORK/Untitled note|context]]");
+    task.local.notes = QStringLiteral("[[local/Без названия#Links]]");
+    app.tasks()->reset({task});
+    DocPage page;
+    page.id = QStringLiteral("page");
+    page.title = QStringLiteral("Page");
+    page.body = QStringLiteral("[[docs/Untitled note]] and [[id:stable]]");
+    app.docPages()->reset({page});
+    app.setCrumbUser(QStringLiteral("arm-save"));
+    app.flushSave();
+  }
+  AppController app;
+  const auto title = [&](const QString& id) {
+    const int row = app.notes()->indexOfId(id);
+    return row >= 0 ? app.notes()->items().at(row).title : QString();
+  };
+  EXPECT_EQ(title("pinned"), old);
+  EXPECT_EQ(title("self"), QStringLiteral("Self link"));
+  EXPECT_EQ(title("code"), QStringLiteral("Inside code"));
+  EXPECT_EQ(title("work"), old);
+  EXPECT_EQ(title("local"), ru);
+  EXPECT_EQ(title("docs"), old);
+  EXPECT_EQ(title("stable"), QStringLiteral("Stable id"));
+}
+
+TEST_F(PersistenceTest, ANewLiteralTitleCanTakePrecedenceOverAnEarlierHeadingTarget) {
+  {
+    AppController app;
+    Note literal;
+    literal.id = QStringLiteral("literal");
+    literal.title = QStringLiteral("Без названия");
+    literal.body = QStringLiteral("Untitled note#API");
+    Note fallback;
+    fallback.id = QStringLiteral("fallback");
+    fallback.title = QStringLiteral("Untitled note");
+    fallback.body = QStringLiteral("Build notes");
+    Note reader;
+    reader.id = QStringLiteral("reader");
+    reader.title = QStringLiteral("Reader");
+    reader.body = QStringLiteral("[[Untitled note#API]]");
+    app.notes()->reset({literal, fallback, reader});
+    app.setCrumbUser(QStringLiteral("arm-save"));
+    app.flushSave();
+  }
+  AppController app;
+  const auto& notes = app.notes()->items();
+  ASSERT_EQ(notes.size(), 3);
+  EXPECT_EQ(notes.at(0).title, QStringLiteral("Untitled note#API"));
+  EXPECT_EQ(notes.at(1).title, QStringLiteral("Build notes"));
+}
+
 // WEAK PECAP: the status log is the profile's, so it survives a restart.
 TEST_F(PersistenceTest, StatusLogSurvivesReload) {
   {

@@ -95,9 +95,10 @@ TestCase {
             AppController.docsState = JSON.stringify(d);
             const nv = docsOf();
             const list = findChild(nv, "notes-list-pane");
-            const code = findChild(nv, "docs-item-text");
+            compare(findChild(nv, "docs-item-text"), null);
             const rows = rowsOf(nv, "snippet");
             list.itemShown(rows[1]);
+            const code = findChild(nv, "docs-item-text");
             compare(code.text, "echo beta");
             list.deleteItem(rows[0]);
             compare(code.text, "echo beta");
@@ -136,8 +137,10 @@ TestCase {
             ]});
             const nv = docsOf();
             const list = findChild(nv, "notes-list-pane");
-            const dlg = findChild(nv, "knowledge-doc-dialog");
+            compare(findChild(nv, "knowledge-doc-dialog"), null);
             list.editItem("snippet", rowsOf(nv, "snippet")[1]);
+            const dlg = findChild(nv, "knowledge-doc-dialog");
+            verify(!!dlg);
             tryCompare(dlg, "opened", true);
             const field = findChild(dlg.contentItem, "knowledge-doc-code");
             field.text = "make local";
@@ -246,6 +249,12 @@ TestCase {
         AppController.setNoteBody(noteId, "about " + draft.id);
         verify(AppController.notesMentioningTask(draft.id).some((n) => n.id === noteId));
         compare(AppController.noteTaskRefs("about " + draft.id)[0].id, draft.id);
+        const row = "note-task-" + draft.id;
+        tryVerify(() => !!findChild(nv, row));
+        let opened = "";
+        nv.taskRequested.connect(id => { opened = id; });
+        findChild(nv, row).activated();
+        compare(opened, draft.id);
         AppController.deleteTask(draft.id);
         AppController.deleteNote(noteId);
     }
@@ -322,7 +331,7 @@ TestCase {
 
     function test_new_uses_current_catalogue_and_keeps_link_input() {
         const nv = docsOf();
-        const dlg = findChild(nv, "knowledge-doc-dialog");
+        compare(findChild(nv, "knowledge-doc-dialog"), null);
         const address = findChild(nv, "docs-link-address");
         nv.selectDocTab("ref");
         nv.runNotesCommand("new");
@@ -333,6 +342,8 @@ TestCase {
         for (const kind of ["snippet", "contact"]) {
             nv.selectDocTab(kind);
             nv.runNotesCommand("new");
+            const dlg = findChild(nv, "knowledge-doc-dialog");
+            verify(!!dlg);
             tryCompare(dlg, "opened", true);
             compare(dlg.kind, kind);
             keyClick(Qt.Key_Escape);
@@ -400,10 +411,10 @@ TestCase {
     function test_docs_drafts_belong_to_profile() {
         const nv = docsOf();
         const original = AppController.activeProfileId;
+        nv.startPage("", false);
         const title = findChild(nv, "docs-page-name");
         const body = findChild(nv, "docs-page-content");
         const address = findChild(nv, "docs-link-address");
-        nv.startPage("", false);
         title.text = "My draft";
         body.text = "Unsaved";
         nv.startLink();
@@ -467,18 +478,27 @@ TestCase {
     function test_page_draft_and_nested_search() {
         const nv = docsOf();
         const pane = findChild(nv, "notes-list-pane");
-        const title = findChild(nv, "docs-page-name");
-        const content = findChild(nv, "docs-page-content");
+        compare(findChild(nv, "docs-page-draft"), null);
         const count = AppController.docPages.rowCount();
         findChild(nv, "knowledge-new-page").activated();
+        const title = findChild(nv, "docs-page-name");
+        const content = findChild(nv, "docs-page-content");
         tryCompare(title, "activeFocus", true);
         title.text = "Cancelled";
-        content.text = "draft body";
+        content.text = "draft";
+        content.insert(content.length, " body");
+        content.select(6, 10);
         nv.selectDocTab("ref");
         nv.selectDocTab("page");
         nv.mode = "notes";
         nv.mode = "docs";
         verify(findChild(nv, "docs-page-draft").visible);
+        compare(findChild(nv, "docs-page-content"), content);
+        compare(content.text, "draft body");
+        compare(content.selectedText, "body");
+        content.undo();
+        compare(content.text, "draft");
+        content.redo();
         compare(content.text, "draft body");
         title.forceActiveFocus();
         const guard = findChild(nv, "docs-page-discard");
@@ -755,6 +775,10 @@ TestCase {
         const nv = docsOf();
         verify(findChild(nv, "docs-no-page").visible);
         verify(!findChild(nv, "notes-live").visible);
+        nv.selectDocTab("ref");
+        for (const name of ["knowledge-page", "docs-page-draft", "docs-item-text", "docs-snippet-find"])
+            compare(findChild(nv, name), null, name + " was created just to browse links");
+        nv.selectDocTab("page");
         nv.mode = "notes";
         verify(!findChild(nv, "docs-no-page").visible);
         verify(findChild(nv, "notes-live").visible);
@@ -765,10 +789,15 @@ TestCase {
         const nv = docsOf();
         const id = AppController.newDocPage("Probe page keep");
         nv.openPage(id);
+        const page = findChild(nv, "knowledge-page");
+        verify(!!page);
+        compare(findChild(page, "docpage-preview"), null);
+        compare(findChild(nv, "docs-page-draft"), null);
         nv.mode = "notes";
         compare(nv.pageId, "");
         nv.mode = "docs";
         compare(nv.pageId, id);
+        compare(findChild(nv, "knowledge-page"), page);
         AppController.deleteDocPage(id);
     }
 

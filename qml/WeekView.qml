@@ -14,6 +14,8 @@ Item {
     id: root
 
     property bool activeView: true
+    property date anchorDate: AppController.selectedDate
+    property date filterDay: AppController.today
     property string searchText: ""
     property string sourceWarning: ""
     property string emptyAction: ""
@@ -65,7 +67,7 @@ Item {
                 || Math.round(b.start * 60) !== t.scheduledAt.getHours() * 60 + t.scheduledAt.getMinutes()) return;
         root.menuBlock = { id: b.id, title: b.title || "", start: b.start, end: b.end, date: day,
                            owner: AppController.activeProfileId, stamp: Resched.planStamp(t) };
-        blockMenu.popup();
+        blockActions.obtain().popup();
     }
     function currentBlock(expected) {
         const b = root.menuBlock;
@@ -80,66 +82,80 @@ Item {
         if (!root.currentBlock(b)) return;
         root._commitBlock(b.id, b.title, b.date, b.start, Math.min(24, b.start + hours), false, null);
     }
-    AppMenu {
-        id: blockMenu
-        objectName: "week-block-menu"
-        AppMenuHeader {
-            text: root.menuBlock ? root.menuBlock.title + " · " + Theme.fmtHour(root.menuBlock.start) + "–" + Theme.fmtHour(root.menuBlock.end) : ""
-        }
-        AppMenuItem {
-            objectName: "week-block-menu-open"
-            text: I18n.t("calmenu.open")
-            keyText: "↵"
-            onTriggered: if (root.currentBlock(root.menuBlock)) root.taskClicked(root.menuBlock.id)
-        }
-        AppMenuItem {
-            objectName: "week-block-menu-done"
-            text: root.menuBlock ? IntegrationActivity.completionFor([root.menuBlock.id], false) : ""
-            shortcutId: "task.done"
-            onTriggered: if (root.currentBlock(root.menuBlock)) AppController.toggleDone([root.menuBlock.id])
-        }
-        AppMenuItem {
-            objectName: "week-block-menu-move"
-            text: I18n.t("calmenu.move")
-            shortcutId: "task.schedule"
-            onTriggered: if (root.currentBlock(root.menuBlock)) root.scheduleRequested(root.menuBlock.id)
-        }
-        AppMenuItem {
-            id: chooseBlockLength
-            objectName: "week-block-menu-length"
-            text: I18n.t("calmenu.length")
-            keyText: root.resizeKeys
-            listProvider: () => blockLengthMenu
-            onTriggered: {
-                const expected = root.menuBlock;
-                Qt.callLater(() => { if (root.currentBlock(expected)) blockLengthMenu.showChoices(blockMenu); });
+    PopupSlot {
+        id: blockActions
+        host: root
+        factory: AppMenu {
+            id: blockMenu
+            parent: root
+            objectName: "week-block-menu"
+            function resumeLength() { blockMenu.resumeChoice(chooseBlockLength); }
+            AppMenuHeader {
+                text: root.menuBlock ? root.menuBlock.title + " · " + Theme.fmtHour(root.menuBlock.start) + "–" + Theme.fmtHour(root.menuBlock.end) : ""
             }
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            objectName: "week-block-menu-unplan"
-            text: I18n.t("calmenu.unplan")
-            note: I18n.t("calmenu.unplan.note")
-            onTriggered: if (root.currentBlock(root.menuBlock)) AppController.clearTaskDate(root.menuBlock.id, "scheduled")
+            AppMenuItem {
+                objectName: "week-block-menu-open"
+                text: I18n.t("calmenu.open")
+                keyText: "↵"
+                onTriggered: if (root.currentBlock(root.menuBlock)) root.taskClicked(root.menuBlock.id)
+            }
+            AppMenuItem {
+                objectName: "week-block-menu-done"
+                text: root.menuBlock ? IntegrationActivity.completionFor([root.menuBlock.id], false) : ""
+                shortcutId: "task.done"
+                onTriggered: if (root.currentBlock(root.menuBlock)) AppController.toggleDone([root.menuBlock.id])
+            }
+            AppMenuItem {
+                objectName: "week-block-menu-move"
+                text: I18n.t("calmenu.move")
+                shortcutId: "task.schedule"
+                onTriggered: if (root.currentBlock(root.menuBlock)) root.scheduleRequested(root.menuBlock.id)
+            }
+            AppMenuItem {
+                id: chooseBlockLength
+                objectName: "week-block-menu-length"
+                text: I18n.t("calmenu.length")
+                keyText: root.resizeKeys
+                listProvider: () => lengthActions.obtain()
+                onTriggered: {
+                    const expected = root.menuBlock;
+                    Qt.callLater(() => {
+                        if (!root || !root.currentBlock(expected)) return;
+                        lengthActions.obtain().showChoices(blockMenu);
+                    });
+                }
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                objectName: "week-block-menu-unplan"
+                text: I18n.t("calmenu.unplan")
+                note: I18n.t("calmenu.unplan.note")
+                onTriggered: if (root.currentBlock(root.menuBlock)) AppController.clearTaskDate(root.menuBlock.id, "scheduled")
+            }
         }
     }
-    AppMenu {
-        id: blockLengthMenu
-        objectName: "week-block-menu-lengths"
-        backOnLeft: true
-        onBack: if (root.currentBlock(root.menuBlock)) blockMenu.resumeChoice(chooseBlockLength)
-        Instantiator {
-            model: [0.25, 0.5, 0.75, 1, 1.5, 2]
-            delegate: AppMenuItem {
-                required property real modelData
-                text: I18n.fmtMinutes(modelData * 60)
-                enabled: !!root.menuBlock && root.menuBlock.start + modelData <= 24
-                checkable: true
-                checked: !!root.menuBlock && Math.abs(root.menuBlock.end - root.menuBlock.start - modelData) < 1e-6
-                onTriggered: root.setBlockLength(modelData)
+    PopupSlot {
+        id: lengthActions
+        host: root
+        factory: AppMenu {
+            id: blockLengthMenu
+            parent: root
+            objectName: "week-block-menu-lengths"
+            backOnLeft: true
+            onBack: if (blockActions.instance && root.currentBlock(root.menuBlock)) blockActions.instance.resumeLength()
+            Instantiator {
+                model: [0.25, 0.5, 0.75, 1, 1.5, 2]
+                delegate: AppMenuItem {
+                    required property real modelData
+                    text: I18n.fmtMinutes(modelData * 60)
+                    enabled: !!root.menuBlock && root.menuBlock.start + modelData <= 24
+                    checkable: true
+                    checked: !!root.menuBlock && Math.abs(root.menuBlock.end - root.menuBlock.start - modelData) < 1e-6
+                    onTriggered: root.setBlockLength(modelData)
+                }
+                onObjectAdded: (index, object) => blockLengthMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => blockLengthMenu.removeItem(object)
             }
-            onObjectAdded: (index, object) => blockLengthMenu.insertItem(index, object)
-            onObjectRemoved: (index, object) => blockLengthMenu.removeItem(object)
         }
     }
     // The occurrence, not just its id: a repeating event is stored once, so
@@ -178,72 +194,89 @@ Item {
         return eventMenu.showFor(occ.id, occ.occurrenceDate, anchor || gridHost);
     }
 
-    // The empty slot the menu was opened on: { date, hour }.
+    // The empty slot the menu was opened on: { date, hour, owner }.
     property var menuSlot: null
-    function openSlotMenu(day, hour) {
-        root.menuSlot = { date: day, hour: hour, owner: AppController.activeProfileId };
-        root._hasUndated = AppController.widgetTaskPage(undatedMenu.request, 0, 1).total > 0;
-        slotMenu.popup();
-    }
     property bool _hasUndated: false
-    AppMenu {
-        id: slotMenu
-        objectName: "week-slot-menu"
-        AppMenuItem {
-            enabled: false
-            contentItem: Text {
-                textFormat: Text.PlainText
-                text: root.menuSlot ? I18n.fmtDate(root.menuSlot.date, "weekdayDay") + " · " + Theme.fmtHour(root.menuSlot.hour) : ""
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                leftPadding: Theme.spXl
-                rightPadding: Theme.spXl
+    readonly property string _undatedQuery: "is:undated"
+    function openSlotMenu(day, hour) {
+        if (!root.activeView) return;
+        root.menuSlot = { date: day, hour: hour, owner: AppController.activeProfileId };
+        // Ask for one match without constructing the search field, or
+        // applying a search left over from the previous picker opening.
+        root._hasUndated = AppController.widgetTaskPage({ type: "taskPicker", query: root._undatedQuery }, 0, 1).total > 0;
+        slotActions.obtain().popup();
+    }
+    function currentSlot(slot) {
+        return !!slot && root.activeView && slot === root.menuSlot && slot.owner === AppController.activeProfileId;
+    }
+    PopupSlot {
+        id: slotActions
+        host: root
+        factory: AppMenu {
+            parent: root
+            objectName: "week-slot-menu"
+            AppMenuItem {
+                enabled: false
+                contentItem: Text {
+                    textFormat: Text.PlainText
+                    text: root.menuSlot ? I18n.fmtDate(root.menuSlot.date, "weekdayDay") + " · " + Theme.fmtHour(root.menuSlot.hour) : ""
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    leftPadding: Theme.spXl
+                    rightPadding: Theme.spXl
+                }
+            }
+            AppMenuItem {
+                objectName: "week-slot-menu-meeting"
+                text: I18n.t("calmenu.newMeeting")
+                shortcutId: "cal.newEvent"
+                onTriggered: if (root.currentSlot(root.menuSlot)) root.createRequested(root.menuSlot.hour, root.menuSlot.date)
+            }
+            AppMenuItem {
+                objectName: "week-slot-menu-task"
+                text: I18n.t("calmenu.newTask")
+                onTriggered: if (root.currentSlot(root.menuSlot))
+                    root.taskCaptureRequested(I18n.fmtDate(root.menuSlot.date, "longDay") + " " + Theme.fmtHour(root.menuSlot.hour) + " ")
+            }
+            AppMenuItem {
+                objectName: "week-slot-menu-undated"
+                text: I18n.t("calmenu.fromUndated")
+                enabled: root._hasUndated
+                onTriggered: Qt.callLater(root.chooseUndated, root.menuSlot)
+            }
+            AppMenuSeparator {}
+            AppMenuItem {
+                objectName: "week-slot-menu-day"
+                text: I18n.t("calmenu.goToDay")
+                onTriggered: if (root.currentSlot(root.menuSlot)) root.dayRequested(root.menuSlot.date)
             }
         }
-        AppMenuItem {
-            objectName: "week-slot-menu-meeting"
-            text: I18n.t("calmenu.newMeeting")
-            shortcutId: "cal.newEvent"
-            onTriggered: if (root.menuSlot) root.createRequested(root.menuSlot.hour, root.menuSlot.date)
-        }
-        AppMenuItem {
-            objectName: "week-slot-menu-task"
-            text: I18n.t("calmenu.newTask")
-            onTriggered: if (root.menuSlot)
-                root.taskCaptureRequested(I18n.fmtDate(root.menuSlot.date, "longDay") + " " + Theme.fmtHour(root.menuSlot.hour) + " ")
-        }
-        AppMenuItem {
-            objectName: "week-slot-menu-undated"
-            text: I18n.t("calmenu.fromUndated")
-            enabled: root._hasUndated
-            onTriggered: Qt.callLater(undatedMenu.chooseAt, root.menuSlot)
-        }
-        AppMenuSeparator {}
-        AppMenuItem {
-            objectName: "week-slot-menu-day"
-            text: I18n.t("calmenu.goToDay")
-            onTriggered: if (root.menuSlot) root.dayRequested(root.menuSlot.date)
-        }
     }
-    WorkItemPicker {
-        id: undatedMenu
-        objectName: "week-slot-menu-undated-list"
-        taskQuery: "is:undated"
-        property var targetSlot: null
-        title: I18n.t("calmenu.fromUndated") + (targetSlot
-            ? " · " + I18n.fmtDate(targetSlot.date, "weekdayDay") + " " + Theme.fmtHour(targetSlot.hour) : "")
-        function chooseAt(slot) {
-            if (!slot || slot !== root.menuSlot || slot.owner !== AppController.activeProfileId || !root.activeView) return;
-            targetSlot = slot;
-            showAt(root);
-            const point = root.mapToItem(parent, root.width / 2, root.height / 2);
-            x = Math.max(margins, Math.min(point.x - width / 2, parent.width - width - margins));
-            y = Math.max(margins, Math.min(point.y - height / 2, parent.height - height - margins));
-        }
-        onPicked: id => {
-            if (targetSlot && targetSlot.owner === AppController.activeProfileId)
-                root.placeTask(id, targetSlot.date, targetSlot.hour, false);
+    function chooseUndated(slot) {
+        if (root.currentSlot(slot)) pickerActions.obtain().chooseAt(slot);
+    }
+    PopupSlot {
+        id: pickerActions
+        host: root
+        factory: WorkItemPicker {
+            objectName: "week-slot-menu-undated-list"
+            taskQuery: root._undatedQuery
+            property var targetSlot: null
+            title: I18n.t("calmenu.fromUndated") + (targetSlot
+                ? " · " + I18n.fmtDate(targetSlot.date, "weekdayDay") + " " + Theme.fmtHour(targetSlot.hour) : "")
+            function chooseAt(slot) {
+                if (!root.currentSlot(slot)) return;
+                targetSlot = slot;
+                showAt(root);
+                const point = root.mapToItem(parent, root.width / 2, root.height / 2);
+                x = Math.max(margins, Math.min(point.x - width / 2, parent.width - width - margins));
+                y = Math.max(margins, Math.min(point.y - height / 2, parent.height - height - margins));
+            }
+            onPicked: id => {
+                if (root.currentSlot(targetSlot))
+                    root.placeTask(id, targetSlot.date, targetSlot.hour, false);
+            }
         }
     }
 
@@ -265,29 +298,43 @@ Item {
     }
 
     function showMore(rows) {
-        if (!rows.length) return;
-        moreMenu.rows = rows;
-        moreMenu.popup();
+        if (!root.activeView || !rows.length) return;
+        const menu = overflowActions.obtain();
+        menu.rows = rows;
+        menu.popup();
     }
-    AppMenu {
-        id: moreMenu
-        objectName: "week-more-menu"
-        property var rows: []
-        onClosed: rows = []
-        Instantiator {
-            model: moreMenu.rows
-            delegate: AppMenuItem {
-                required property var modelData
-                text: (modelData.start !== undefined ? Theme.fmtHour(modelData.start) + "  " : "")
-                    + (modelData.ghost ? root.ghostTitle(modelData) : modelData.title || modelData.id)
-                onTriggered: {
-                    if (modelData.occ) root.eventClicked(modelData.id, modelData.occ);
-                    else root.taskClicked(modelData.id);
+    PopupSlot {
+        id: overflowActions
+        host: root
+        factory: AppMenu {
+            id: moreMenu
+            parent: root
+            objectName: "week-more-menu"
+            property var rows: []
+            onClosed: rows = []
+            Instantiator {
+                model: moreMenu.rows
+                delegate: AppMenuItem {
+                    required property var modelData
+                    text: (modelData.start !== undefined ? Theme.fmtHour(modelData.start) + "  " : "")
+                        + (modelData.ghost ? root.ghostTitle(modelData) : modelData.title || modelData.id)
+                    onTriggered: {
+                        if (modelData.occ) root.eventClicked(modelData.id, modelData.occ);
+                        else root.taskClicked(modelData.id);
+                    }
                 }
+                onObjectAdded: (index, object) => moreMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => moreMenu.removeItem(object)
             }
-            onObjectAdded: (index, object) => moreMenu.insertItem(index, object)
-            onObjectRemoved: (index, object) => moreMenu.removeItem(object)
         }
+    }
+    function _dismissPlanMenus() {
+        root.menuBlock = null;
+        root.menuSlot = null;
+        root._hasUndated = false;
+        if (pickerActions && pickerActions.instance) pickerActions.instance.targetSlot = null;
+        for (const actions of [blockActions, lengthActions, slotActions, pickerActions, overflowActions])
+            if (actions && actions.visible) actions.close();
     }
 
     // Shift-click anchor + day for range select. Shift across days falls back
@@ -301,15 +348,12 @@ Item {
             root.cancelDrag();
             root.clearCursor();
             root.keyTaskId = ""; root.hoverTaskId = ""; root.shiftAnchorId = "";
-            root.menuBlock = null; root.menuSlot = null;
-            root._hasUndated = false;
-            undatedMenu.targetSlot = null;
+            root._dismissPlanMenus();
             viewTaskMenu.releaseMenu();
-            for (const menu of [blockMenu, blockLengthMenu, slotMenu, undatedMenu, moreMenu])
-                menu.close();
             if (scopeAsk.visible) scopeAsk.close();
         }
         function onCalendarTimeZoneChanged() {
+            root._dismissPlanMenus();
             if (scopeAsk.visible) scopeAsk.close();
             root.now = new Date();
             eventTick.bump();
@@ -376,6 +420,10 @@ Item {
     readonly property int hoursEnd:   24
     readonly property int workStart:  AppController.workdayStart
     readonly property int workEnd:    AppController.workdayEnd
+    // Older profiles can contain out-of-range or reversed hours. Match
+    // the per-hour test without shading the same interval twice.
+    readonly property int _workTop: (root.clampHour(root.workStart) - root.hoursStart) * root.hourH
+    readonly property int _workBottom: Math.max(root._workTop, (root.clampHour(root.workEnd) - root.hoursStart) * root.hourH)
 
     property date now: new Date()
 
@@ -443,9 +491,8 @@ Item {
         }
     }
     onActiveViewChanged: {
-        if (root.activeView && !root._workdayScrolledOnce) {
-            workdayScroll.tries = 0;
-        }
+        if (!root.activeView) root._dismissPlanMenus();
+        else if (!root._workdayScrolledOnce) workdayScroll.tries = 0;
     }
 
     // The "Needs a slot" rail, when the window has room for it. The header
@@ -524,7 +571,7 @@ Item {
         // Any column of the Done kind, not only "done" (IDIOT-CAL-4).
         if (AppController.statusCategory(t.status) === "done") return false;
         // Clauses filter structurally, leftover words stay a substring test.
-        if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + AppController.today, t)) return false;
+        if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + root.filterDay, t)) return false;
         let any = false;
         for (const k in root.prioritiesFilter) if (root.prioritiesFilter[k]) { any = true; break; }
         if (any && !root.prioritiesFilter[t.priority]) return false;
@@ -551,11 +598,12 @@ Item {
         function onModelReset()   { eventTick.bump() }
     }
 
-    // Declarative binding: re-evaluates on AppController.selectedDate and
-    // Theme.weekStart changes — no manual Connections needed.
-    property var weekStart: root.dayZoom
-        ? new Date(AppController.selectedDate.getFullYear(), AppController.selectedDate.getMonth(), AppController.selectedDate.getDate())
-        : startOfWeek(AppController.selectedDate)
+    // Compare the local start instant before publishing a new Date to
+    // dependents. Moving between columns never changes the event range.
+    readonly property real _weekStartMs: root.dayZoom
+        ? new Date(root.anchorDate.getFullYear(), root.anchorDate.getMonth(), root.anchorDate.getDate()).getTime()
+        : startOfWeek(root.anchorDate).getTime()
+    readonly property date weekStart: new Date(root._weekStartMs)
 
     // Every event in the model, in the shape Segments.js reads. Its own
     // binding rather than a local inside buildDays(), because the all-day strip
@@ -1000,8 +1048,8 @@ Item {
     readonly property var hostWindow: root.Window.window
     readonly property bool showHints: root.activeView && !root.cardMenuOpen && !scopeAsk.visible
         && (!root.hostWindow || !root.hostWindow._layerOpen)
-    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.visible || eventMenu.lengthsMenu.visible
-        || blockMenu.visible || blockLengthMenu.visible || slotMenu.visible || undatedMenu.visible || moreMenu.visible
+    readonly property bool cardMenuOpen: viewTaskMenu.menuOpen || eventMenu.showing
+        || blockActions.visible || lengthActions.visible || slotActions.visible || pickerActions.visible || overflowActions.visible
     function _evKey(e) {
         return "event:" + e.id + (e.masterId ? "@" + Number(e.occurrenceDate || e.date) : "");
     }
@@ -1576,8 +1624,8 @@ Item {
                         y: 0
                         width: root.dayZoom ? headerBand.width : gridHost.dayW
                         height: headerBand.height
-                        readonly property bool isToday: root.isSameDay(modelData.date, AppController.today)
-                        readonly property bool selectedDay: root.isSameDay(modelData.date, AppController.selectedDate)
+                        readonly property bool isToday: root.isSameDay(modelData.date, root.filterDay)
+                        readonly property bool selectedDay: root.isSameDay(modelData.date, root.anchorDate)
                         // The cursor on a day with nothing on it (APP-276).
                         FocusRing {
                             objectName: "week-cursor-day"
@@ -2090,7 +2138,7 @@ Item {
                             y: 0
                             width: gridHost.dayW
                             height: (root.hoursEnd - root.hoursStart) * root.hourH
-                            readonly property bool isToday: root.isSameDay(modelData.date, AppController.today)
+                            readonly property bool isToday: root.isSameDay(modelData.date, root.filterDay)
 
                             // Hairline columns (H2/Q-Calendar); the bold
                             // style tints today's column, the quiet one not.
@@ -2105,20 +2153,24 @@ Item {
                                 }
                             }
 
-                            // Outside the working day. Dimmed, not missing.
-                            Repeater {
-                                model: root.hoursEnd - root.hoursStart
-                                Rectangle {
-                                    required property int index
-                                    visible: index < root.workStart || index >= root.workEnd
-                                    // The column by id: under Bound a Repeater's
-                                    // row is built before it has a parent.
-                                    width: dayCol.width
-                                    y: index * root.hourH
-                                    height: root.hourH
-                                    color: Theme.bg2
-                                    opacity: 0.55
-                                }
+                            // Two continuous bands preserve every hour as a drop
+                            // target, including midnight and the end of the day.
+                            Rectangle {
+                                objectName: "week-before-work"
+                                visible: height > 0
+                                width: dayCol.width
+                                height: root._workTop
+                                color: Theme.bg2
+                                opacity: 0.55
+                            }
+                            Rectangle {
+                                objectName: "week-after-work"
+                                visible: height > 0
+                                width: dayCol.width
+                                y: root._workBottom
+                                height: dayCol.height - y
+                                color: Theme.bg2
+                                opacity: 0.55
                             }
 
                             // Lunch (APP-319), on a working day: not free

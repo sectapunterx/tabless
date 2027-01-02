@@ -71,8 +71,8 @@ ColumnLayout {
         && !root.tracker.parent && !root.tracker.epic && !root.links.length && root._trackerCount <= root.subtaskCount
     property bool _allEpic: false
     onTaskIdChanged: {
-        if (relatedIssue.visible) relatedIssue.close();
-        linkMenu.close();
+        relatedIssue.close();
+        linkOptions.close();
         root._allEpic = false;
         root.finish(true);
     }
@@ -81,7 +81,7 @@ ColumnLayout {
     // links or one is being added ("+ свойство → Связь" starts it).
     readonly property bool shown: root.allowChild || root.links.length > 0 || root._adding.length > 0 || root._trackerCount > 0
 
-    RelatedIssueDialog {
+    RelatedIssueHost {
         id: relatedIssue
         onOpenTask: id => root.openTask(id)
     }
@@ -542,23 +542,27 @@ ColumnLayout {
         visible: root._adding.length === 0
         small: true
         text: I18n.t("relations.link")
-        onClicked: linkMenu.popup(linkButton, 0, linkButton.height + Theme.spXs)
+        onClicked: linkOptions.showAt(linkButton)
     }
-    AppMenu {
-        id: linkMenu
-        property var context: null
-        onAboutToShow: context = Form.context(AppController, root.taskId, "link")
-        Instantiator {
-            model: ["related", "blockedBy", "blocks"]
-            delegate: AppMenuItem {
-                required property string modelData
-                objectName: "task-doc-link-add-" + modelData
-                text: I18n.t("local.link.add." + modelData)
-                onTriggered: if (Form.current(AppController, linkMenu.context) && linkMenu.context.task === root.taskId)
-                    root.switchKind(modelData)
+    PopupSlot {
+        id: linkOptions
+        host: root
+        factory: AppMenu {
+            id: linkMenu
+            property var context: null
+            onAboutToShow: context = Form.context(AppController, root.taskId, "link")
+            Instantiator {
+                model: ["related", "blockedBy", "blocks"]
+                delegate: AppMenuItem {
+                    required property string modelData
+                    objectName: "task-doc-link-add-" + modelData
+                    text: I18n.t("local.link.add." + modelData)
+                    onTriggered: if (Form.current(AppController, linkMenu.context) && linkMenu.context.task === root.taskId)
+                        root.switchKind(modelData)
+                }
+                onObjectAdded: (i, o) => linkMenu.insertItem(i, o)
+                onObjectRemoved: (i, o) => linkMenu.removeItem(o)
             }
-            onObjectAdded: (i, o) => linkMenu.insertItem(i, o)
-            onObjectRemoved: (i, o) => linkMenu.removeItem(o)
         }
     }
     GridLayout {
@@ -577,7 +581,7 @@ ColumnLayout {
             Layout.maximumWidth: linkForm.width
             small: true
             text: root._adding ? I18n.t("local.link.add." + root._adding) + " ▾" : ""
-            onClicked: linkMenu.popup(typePicker, 0, typePicker.height + Theme.spXs)
+            onClicked: linkOptions.showAt(typePicker)
         }
         DesktopField {
             id: refField

@@ -122,13 +122,16 @@ TestCase {
 
     function test_standalone_note_flushes_before_the_debounce(data) {
         const cap = createTemporaryQmlObject("import TodoCpp; CaptureWindow {}", tc);
-        const note = findChild(cap, "capture-note");
-        const field = findChild(cap, "quicknote-editor");
+        let note, field;
         const owner = AppController.activeProfileId;
         const previous = AppController.quickNoteDraft();
         const text = "Keep the whole note\n" + data.tag;
         function open() {
             cap.summon("note");
+            verify(!cap.taskPopup, "opening a note does not build the task form");
+            note = cap.notePopup;
+            field = findChild(cap, "quicknote-editor");
+            verify(!!note && !!field, "the note field is available on the same keystroke");
             tryCompare(cap, "visible", true);
             tryCompare(cap, "active", true);
             tryCompare(note, "opened", true);

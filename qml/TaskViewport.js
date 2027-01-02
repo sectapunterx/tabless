@@ -19,26 +19,33 @@ function showsTask(view, id) {
 // A temporary filter should cost no context. Keep small, profile-local
 // anchors for the few visible lists, not copies of the delegates or models.
 // Absolute scroll offsets drift as text wraps, groups fold or tasks move.
-function capture(view, ids) {
+// A grouped list can read one composite key directly. A board column
+// supplies a single bulk call instead of crossing into C++ per row.
+function capture(view, ids, keyAt) {
     if (!view || !view.count || view.height <= 0 || view.contentY <= view.originY + 0.5) return null;
     const y = view.contentY;
     let index = view.indexAt(1, y + 0.5);
     if (index < 0) index = view.indexAt(1, y + view.spacing + 1);
     const item = index >= 0 ? view.itemAtIndex(index) : null;
     if (!item) return null;
-    const keys = ids();
-    if (!keys[index]) return null;
-    return { key: keys[index], next: keys[index + 1], previous: keys[index - 1],
+    const keys = keyAt ? null : ids();
+    const at = keyAt || (i => keys[i]);
+    const key = at(index);
+    if (!key) return null;
+    return { key: key, next: at(index + 1), previous: at(index - 1),
              index: index, offset: item.y - y };
 }
 
-function restore(view, anchor, ids) {
+function restore(view, anchor, ids, keyAt) {
     if (!view || !view.count || !anchor || !view.height) return;
-    const keys = ids();
-    let index = keys.indexOf(anchor.key);
-    if (index < 0 && anchor.next) index = keys.indexOf(anchor.next);
-    if (index < 0 && anchor.previous) index = keys.indexOf(anchor.previous);
-    if (index < 0) index = Math.min(anchor.index, keys.length - 1);
+    let index = anchor.index;
+    if (!keyAt || keyAt(index) !== anchor.key) {
+        const keys = ids();
+        index = keys.indexOf(anchor.key);
+        if (index < 0 && anchor.next) index = keys.indexOf(anchor.next);
+        if (index < 0 && anchor.previous) index = keys.indexOf(anchor.previous);
+        if (index < 0) index = Math.min(anchor.index, keys.length - 1);
+    }
     if (index < 0 || index >= view.count) return;
     view.cancelFlick();
     view.forceLayout();

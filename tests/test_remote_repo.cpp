@@ -18,6 +18,7 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <gtest/gtest.h>
 
@@ -35,6 +36,7 @@ bool waitUntil(const std::function<bool()>& pred, int ms = 20000) {
   t.start();
   while(!pred() && t.elapsed() < ms) {
     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    QThread::msleep(5);
   }
   return pred();
 }
@@ -524,6 +526,28 @@ class FakeSshServer : public FakeSsh {
     return p.exitStatus() == QProcess::NormalExit ? p.exitCode() : -1;
   }
 };
+
+TEST_F(FakeSshServer, AnEmptyProfileDoesNotResolveGitBeforeTheFirstWorkingTree) {
+  std::unique_ptr<GitWatcher> watcher;
+  {
+    // No git on PATH at startup. The first request comes from the safety net
+    // for a folder that has never been added to the watcher.
+    const EnvGuard path("PATH", dir.path().toLocal8Bit());
+    watcher = std::make_unique<GitWatcher>();
+    watcher->setWatchedRepos({});
+    watcher->checkWorkingTree({});
+  }
+  bool checked = false;
+  QObject::connect(watcher.get(), &GitWatcher::workingTreeChecked, [&](const QString& folder, int, int, bool ok) {
+    EXPECT_EQ(folder, repo);
+    EXPECT_TRUE(ok);
+    checked = true;
+  });
+  watcher->checkWorkingTree(repo);
+  ASSERT_TRUE(waitUntil([&] {
+    return checked;
+  }));
+}
 
 TEST_F(FakeSshServer, RunnerReadsHeadAndAFileFromTheBranch) {
   EnvGuard e1("FAKE_SSH_MODE", "sh");
@@ -1022,8 +1046,12 @@ TEST_F(FakeSsh, PrChecksAskGhByTheUrl) {
   EnvGuard e1("FAKE_FORGE_RULES", forge.rules.toLocal8Bit());
   EnvGuard e2("FAKE_FORGE_LOG", forge.log.toLocal8Bit());
   GitWatcher w;
-  w.setForgePrograms(forge.gh, QString());
   const QString url = QStringLiteral("https://github.com/acme/app/pull/4");
+  {
+    const EnvGuard path("PATH", forge.dir.toLocal8Bit());
+    EXPECT_FALSE(w.hasGhFor(url)) << "test mode only uses explicitly supplied tools";
+  }
+  w.setForgePrograms(forge.gh, QString());
   int code = -2;
   QByteArray out;
   ASSERT_TRUE(w.fetchPrChecks(url, [&](int c, const QByteArray& o) {
@@ -1159,12 +1187,59 @@ TEST_F(FakeSshServer, WorkingTreeDiffIncludesIndexAndLocalEditsWithoutStaleCommi
   EXPECT_EQ(error, QStringLiteral("branchTodos.baseError"));
 }
 
+TEST(GitWatcher, OriginAndUpstreamCanAppearInEitherOrderInTheCommonConfig) {
+  const QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QByteArray origin = "[remote \"origin\"]\n  pushurl = ignored\n  url = ssh://git@corporate.example/repo\n  url = second\n";
+  const QByteArray branch = "[branch \"topic/7\"]\n  remote = review\n  merge = refs/heads/release/v1\n";
+  for(const auto& config : {origin + branch, branch + origin}) {
+    ASSERT_TRUE(writeFile(dir.filePath("config"), config));
+    EXPECT_EQ(GitWatcher::originUrlFromConfig(dir.path()), "ssh://git@corporate.example/repo");
+    EXPECT_EQ(GitWatcher::upstreamForBranch(dir.path(), "topic/7"), "review/release/v1");
+    EXPECT_TRUE(GitWatcher::upstreamForBranch(dir.path(), "topic").isEmpty());
+    EXPECT_TRUE(GitWatcher::upstreamForBranch(dir.path(), "(detached HEAD)").isEmpty());
+  }
+}
+
+TEST_F(FakeSshServer, SharedConfigStaysWatchedAfterRemovingTheMainCheckout) {
+  const auto linked = dir.filePath("linked");
+  ASSERT_EQ(runGit({"worktree", "add", "-q", "-b", "second", linked, "HEAD"}), 0);
+  ASSERT_EQ(runGit({"config", "branch.second.remote", "origin"}), 0);
+  ASSERT_EQ(runGit({"config", "branch.second.merge", "refs/heads/main"}), 0);
+  GitWatcher watcher;
+  watcher.setPrFetchEnabled(false);
+#ifdef Q_OS_UNIX
+  const auto checkout = dir.filePath("checkout-alias");
+  ASSERT_TRUE(QFile::link(repo, checkout));
+#else
+  const auto checkout = repo;
+#endif
+  watcher.setWatchedRepos({checkout, linked});
+  const auto upstream = [&] {
+    return watcher.snapshot().value(linked).toMap().value("upstream").toString();
+  };
+  ASSERT_EQ(upstream(), "origin/main");
+  watcher.setWatchedRepos({linked});
+  for(const auto& target : {QStringLiteral("release/1"), QStringLiteral("main")}) {
+    SCOPED_TRACE(target.toStdString());
+    ASSERT_EQ(runGit({"config", "branch.second.merge", "refs/heads/" + target}), 0);
+    ASSERT_TRUE(waitUntil([&] {
+      return upstream() == "origin/" + target;
+    }));
+  }
+}
+
 TEST_F(FakeSshServer, HeadAndTrackingRefsAreRefreshedWithoutSwitchingBranches) {
   ASSERT_EQ(runGit({"update-ref", "refs/remotes/origin/main", "HEAD"}), 0);
   ASSERT_EQ(runGit({"config", "branch.feature/APP-7-remote.remote", "origin"}), 0);
   ASSERT_EQ(runGit({"config", "branch.feature/APP-7-remote.merge", "refs/heads/main"}), 0);
+  QVariantMap previous;
   GitWatcher watcher;
   watcher.setPrFetchEnabled(false);
+  QObject::connect(&watcher, &GitWatcher::repoStateUpdated, [&](const QString&, const QVariantMap& state) {
+    EXPECT_NE(state, previous) << "unchanged rev-list counts must not refresh the board or replay CI";
+    previous = state;
+  });
   watcher.setWatchedRepos({repo});
   const auto current = [&]() {
     return watcher.snapshot().value(repo).toMap();

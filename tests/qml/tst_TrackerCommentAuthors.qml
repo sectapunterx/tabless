@@ -242,6 +242,7 @@ TestCase {
             {author:"Anna Two", login:"anna", email:"two@example.test", body:"two"},
             {author:"Anna Two", login:"anna", email:"two@example.test", body:"three"}
         ]);
+        verify(!findChild(c, "comment-author-choose"));
         c.openMention("ANNA");
         const choose = findChild(c, "comment-author-choose");
         tryCompare(choose, "opened", true);
@@ -265,26 +266,26 @@ TestCase {
         fake.contacts = [existing];
         fake.cache = {comments:[{author:"Anna Lee", login:"anna", body:"Hello"}]};
         c.reload();
-        const pick = findChild(c, "comment-author-choose");
-        c.openAuthor("anna", "anna@work.example", "Anna Lee");
-        tryCompare(pick, "opened", true);
+        verify(!findChild(c, "comment-author-choose"));
+        const choose = () => {
+            c.openAuthor("anna", "anna@work.example", "Anna Lee");
+            tryVerify(() => !!c._authorChoice && c._authorChoice.opened);
+            return c._authorChoice;
+        };
+        const pick = choose();
         compare(fake.openedContact, "");
         verify(!c._personEditor);
         const open = findChild(pick, "comment-author-open");
         verify(open.enabled);
         fake.contacts = [Object.assign({}, existing, {email:"other@example.test"})];
         open.clicked();
-        tryCompare(pick, "visible", false);
+        tryVerify(() => !c._authorChoice && !findChild(c, "comment-author-choose"));
         compare(fake.openedContact, "", "do not open a changed contact");
         fake.contacts = [existing];
-        c.openAuthor("anna", "anna@work.example", "Anna Lee");
-        tryCompare(pick, "opened", true);
-        open.clicked();
+        findChild(choose(), "comment-author-open").clicked();
         tryCompare(fake, "openedContact", "local-anna");
         fake.openedContact = "";
-        c.openAuthor("anna", "anna@work.example", "Anna Lee");
-        tryCompare(pick, "opened", true);
-        findChild(pick, "comment-author-new").clicked();
+        findChild(choose(), "comment-author-new").clicked();
         tryVerify(() => c._personEditor && c._personEditor.opened);
         compare(fake.openedContact, "");
         compare(c._personEditor.draft._trackerAuthorScope, fake.account);
@@ -295,7 +296,18 @@ TestCase {
         fake.direct = "known-account";
         c.openAuthor("anna", "anna@work.example", "Anna Lee");
         compare(fake.openedContact, "known-account");
-        verify(!pick.visible);
+        verify(!c._authorChoice);
+    }
+
+    function test_changing_ticket_cancels_the_choice_of_contact() {
+        const c = makeFixture("TaskTrackerComments");
+        c.api.contacts = [{id:"local-anna", author:"Anna Lee", role:"QA", email:"", login:""}];
+        c.openAuthor("anna", "anna@work.example", "Anna Lee");
+        tryVerify(() => !!c._authorChoice && c._authorChoice.opened);
+        c.taskId = "other";
+        tryVerify(() => !c._authorChoice && !findChild(c, "comment-author-choose"));
+        compare(c.api.openedContact, "");
+        verify(!c._personEditor);
     }
 
     function test_failed_first_read_can_retry_and_older_pages_keep_different_authors() {
@@ -481,16 +493,60 @@ TestCase {
         compare(d.editor.text, "Follow up");
     }
 
+    function test_draft_actions_follow_local_text_across_ticket_and_permission_changes() {
+        const d = makeFixture("TaskCommentDraft");
+        verify(!findChild(d, "task-doc-draft-send"));
+        verify(!findChild(d, "task-doc-draft-confirm"));
+        d.continueDraft();
+        tryCompare(d.editor, "activeFocus", true);
+        d.editor.text = "Pending edit";
+        verify(findChild(d, "task-doc-draft-clear").visible);
+        d.taskId = "other";
+        compare(d.api.drafts["work.pay"], "Pending edit");
+        verify(!d.editor.activeFocus);
+        tryVerify(() => !findChild(d, "task-doc-draft-send"));
+        compare(d.editor.text, "");
+        d.taskId = "pay";
+        compare(d.editor.text, "Pending edit");
+        d.api.allowed = true;
+        ++d.api.mrRevision;
+        d.askToSend();
+        tryVerify(() => d.confirming && d._confirmation.opened);
+        d.api.allowed = false;
+        ++d.api.mrRevision;
+        tryVerify(() => !d._confirmation && !findChild(d, "task-doc-draft-confirm"));
+        compare(d.editor.text, "Pending edit");
+        verify(findChild(d, "task-doc-comment-access").visible);
+        d.publish();
+        compare(d.api.published.length, 0);
+        d.api.allowed = true;
+        ++d.api.mrRevision;
+        d.askToSend();
+        tryVerify(() => d.confirming && d._confirmation.opened);
+        d.taskId = "";
+        tryVerify(() => !d._confirmation && !findChild(d, "task-doc-comment-access"));
+        verify(!d.editor.activeFocus);
+        compare(d.api.drafts["work.pay"], "Pending edit");
+        compare(d.api.published.length, 0);
+        d.taskId = "pay";
+        d.continueDraft();
+        findChild(d, "task-doc-draft-clear").clicked();
+        tryVerify(() => !findChild(d, "task-doc-draft-send"));
+        compare(d.api.drafts["work.pay"], "");
+        tryCompare(findChild(d, "task-doc-draft-start"), "activeFocus", true);
+    }
+
     function test_publication_requires_a_second_action_and_retains_failed_drafts() {
         const d = makeFixture("TaskCommentDraft");
         const fake = d.api;
-        const dialog = findChild(d, "task-doc-draft-confirm");
+        verify(!findChild(d, "task-doc-draft-confirm"));
         fake.allowed = true;
         ++fake.mrRevision;
         d._open = true;
         d.editor.forceActiveFocus(Qt.TabFocusReason);
         d.editor.text = "Investigate the 504.\n".repeat(75) + "<last>";
         keyClick(Qt.Key_Return, Qt.ControlModifier);
+        const dialog = findChild(d, "task-doc-draft-confirm");
         tryCompare(dialog, "opened", true);
         verify(dialog.fact.endsWith("<last>"));
         verify(dialog.eyebrow.includes(fake.address) && dialog.eyebrow.includes(fake.account));
@@ -499,12 +555,12 @@ TestCase {
         keyClick(Qt.Key_PageDown);
         tryVerify(() => viewport.contentY > 0);
         keyClick(Qt.Key_Escape);
-        tryCompare(dialog, "visible", false);
+        tryVerify(() => !d._confirmation && !findChild(d, "task-doc-draft-confirm"));
         tryCompare(d.editor, "activeFocus", true);
         compare(fake.published.length, 0);
         d.editor.text = "Publish exactly this.";
         d.askToSend();
-        tryCompare(dialog, "opened", true);
+        tryVerify(() => d.confirming && d._confirmation.opened);
         d.publish();
         d.publish();
         compare(fake.published.length, 1);
@@ -513,9 +569,9 @@ TestCase {
         fake.ticketCommentPosted("pay", false, "VPN");
         verify(!d.sending && !d.editor.readOnly && d.lastError === "VPN");
         compare(d.editor.text, fake.published[0].body);
-        tryCompare(dialog, "visible", false);
+        tryVerify(() => !d._confirmation && !findChild(d, "task-doc-draft-confirm"));
         d.askToSend();
-        tryCompare(dialog, "opened", true);
+        tryVerify(() => d.confirming && d._confirmation.opened);
         d.publish();
         fake.clearTaskCommentDraft("pay");
         fake.ticketCommentPosted("pay", true, "");
@@ -526,24 +582,24 @@ TestCase {
     function test_profile_changes_and_replaced_addresses_invalidate_preview() {
         const d = makeFixture("TaskCommentDraft");
         const fake = d.api;
-        const dialog = findChild(d, "task-doc-draft-confirm");
+        verify(!findChild(d, "task-doc-draft-confirm"));
         fake.allowed = true;
         ++fake.mrRevision;
         d._open = true;
         d.editor.text = "Work draft";
         d.askToSend();
-        tryCompare(dialog, "opened", true);
+        tryVerify(() => d.confirming && d._confirmation.opened);
         fake.address = "https://jira.example.test/browse/PAY-212";
         d.publish();
-        tryCompare(dialog, "visible", false);
+        tryVerify(() => !d._confirmation && !findChild(d, "task-doc-draft-confirm"));
         compare(fake.published.length, 0);
         verify(!!d.lastError);
         fake.address = "https://jira.example.test/browse/PAY-211";
         d.askToSend();
-        tryCompare(dialog, "opened", true);
+        tryVerify(() => d.confirming && d._confirmation.opened);
         fake.activeProfileId = "home";
         fake.activeProfileChanged();
-        tryCompare(dialog, "visible", false);
+        tryVerify(() => !d._confirmation && !findChild(d, "task-doc-draft-confirm"));
         compare(d.editor.text, "");
         compare(fake.drafts["work.pay"], "Work draft");
         compare(fake.published.length, 0);

@@ -17,7 +17,7 @@ struct Operations {
 };
 
 // Both bundles are on one volume. On an uncertain result the original
-// stays in the private staging folder and the error gives its location.
+// stays in the private staging folder. Explain how to find it without disclosing the path.
 QString replace(const QString& installed, const QString& staged, const QString& original, const Operations& ops);
 
 // The new UI claims the pending launch once, by the identity of the bundle

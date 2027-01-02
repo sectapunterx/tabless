@@ -196,7 +196,9 @@ class GitWatcher : public QObject {
   QHash<QString, QPointer<QProcess>> m_inflight;  // dedup spawns by key
   QSet<QString> m_workingTreeChecks;              // checkWorkingTree() in flight
 
-  QString m_ghPath, m_glabPath, m_gitPath, m_sshPath;
+  // An empty path means absent (or explicitly disabled), nullopt means not looked up yet.
+  mutable std::optional<QString> m_ghPath;
+  std::optional<QString> m_glabPath, m_gitPath, m_sshPath;
   bool m_prEnabled = true;
   QSet<QString> m_disabledHosts;
   QHash<QString, quint64> m_repoRevision;
@@ -319,7 +321,7 @@ class GitWatcher : public QObject {
 
   QString m_myLogin;
   QHash<QString, QString> m_cliLogins;
-  QHash<QString, QString> m_sshAliases;
+  mutable std::optional<QHash<QString, QString>> m_sshAliases;
   QSet<QString> m_loginAsked;
   // `gh api user` failed this many times in a row; not asked again before
   // m_loginRetryAtMs (the shared back-off, net/Backoff.h).

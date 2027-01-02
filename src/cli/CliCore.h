@@ -138,8 +138,8 @@ struct TaskRef {
 };
 
 // Every ambiguous task address, including an exact ID shared between profiles,
-// requires a profile or an explicitly qualified address. preferred affects
-// candidate order only. onlyProfile restricts the search to one profile.
+// requires a profile or an explicitly qualified address. onlyProfile limits
+// the search. preferred cannot break ties, and errors never list private IDs.
 TaskRef findTask(const Snapshot& s, const QString& query, int preferred, int onlyProfile = -1, QString* error = nullptr);
 
 // What `heap now` reports, in this order: the task whose timer is running

@@ -9,6 +9,7 @@
 #include "AttachmentCleanup.h"
 #include "FakeHttpServer.h"
 #include "Models.h"
+#include "StateSerializer.h"
 
 #include "cal/OutlookDesktop.h"
 #include "cal/OutlookWatch.h"
@@ -19,6 +20,7 @@
 #include "integrations/StatusTime.h"
 #include "integrations/TrackerEstimate.h"
 #include "local/Effective.h"
+#include "platform/Accessibility.h"
 #include "recap/WeeklyRecap.h"
 #include "recur/RecurrenceEngine.h"
 #include "storage/Attachments.h"
@@ -36,6 +38,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -750,6 +753,44 @@ TEST_F(AppControllerTest, CalDavRefusesABadAddressAndAPasswordOverPlainHttp) {
   EXPECT_TRUE(app_->calendarSubscriptions().isEmpty());
 }
 
+namespace {
+
+QVariantMap calDavSource(const AppController& app, const QString& id) {
+  for(const auto& item : app.calendarSubscriptions()) {
+    const auto source = item.toMap();
+    if(source.value("id").toString() == id) {
+      return source;
+    }
+  }
+  return {};
+}
+
+// Let Qt dispatch socket events without continuously reparsing the settings.
+// Signals for other calendars must not restart this read's five-second budget.
+::testing::AssertionResult waitForCalDavRead(AppController& app, const QString& id, const heap::testing::FakeHttpServer& server) {
+  QSignalSpy changed(&app, &AppController::calendarSubscriptionsChanged);
+  QElapsedTimer timer;
+  timer.start();
+  auto source = calDavSource(app, id);
+  while(source.value("busy").toBool()) {
+    const auto remaining = 5000 - timer.elapsed();
+    if(remaining <= 0) {
+      break;
+    }
+    changed.wait(static_cast<int>(remaining));
+    source = calDavSource(app, id);
+  }
+  if(source.contains("busy") && !source.value("busy").toBool()) {
+    return ::testing::AssertionSuccess();
+  }
+  const auto& requests = server.requests();
+  return ::testing::AssertionFailure() << "CalDAV " << (source.isEmpty() ? "source missing" : "read did not finish") << " after "
+                                       << timer.elapsed() << " ms, requests: " << requests.size()
+                                       << ", last method: " << (requests.isEmpty() ? "none" : requests.last().method.toStdString());
+}
+
+}  // namespace
+
 TEST_F(AppControllerTest, CalDavPasswordRetryIsExplicitAndBoundToTheSameSource) {
   heap::testing::FakeHttpServer server;
   using Reply = heap::testing::FakeHttpServer::Response;
@@ -765,13 +806,11 @@ TEST_F(AppControllerTest, CalDavPasswordRetryIsExplicitAndBoundToTheSameSource) 
   const auto added = app_->addCalDavCalendar("Work", endpoint, "alice", "old-only", 15);
   ASSERT_TRUE(added.value("ok").toBool());
   const auto id = added.value("id").toString();
-  const auto source = [this] {
-    return app_->calendarSubscriptions().first().toMap();
-  };
-  ASSERT_TRUE(heap::testing::waitUntil([&] {
-    return !source().value("busy").toBool();
-  }));
-  ASSERT_FALSE(source().value("error").toString().isEmpty());
+  const auto cleanup = qScopeGuard([this, id] {
+    app_->removeCalendarSubscription(id);
+  });
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  ASSERT_FALSE(calDavSource(*app_, id).value("error").toString().isEmpty());
   const auto before = server.requests().size();
   EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint + "other", "alice", "new-only"));
   EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint, "bob", "new-only"));
@@ -779,16 +818,16 @@ TEST_F(AppControllerTest, CalDavPasswordRetryIsExplicitAndBoundToTheSameSource) 
   EXPECT_EQ(server.requests().size(), before);
   ASSERT_TRUE(app_->retryCalDavPassword(id, endpoint, "alice", "new-only"));
   EXPECT_FALSE(app_->retryCalDavPassword(id, endpoint, "alice", "again"));
-  ASSERT_TRUE(heap::testing::waitUntil([&] {
-    return !source().value("busy").toBool();
-  }));
-  EXPECT_TRUE(source().value("error").toString().isEmpty());
-  EXPECT_FALSE(source().value("lastSync").toString().isEmpty());
-  EXPECT_FALSE(source().value("writeEnabled").toBool());
-  EXPECT_EQ(source().value("id").toString(), id);
-  EXPECT_EQ(server.lastRequest("PROPFIND /work/").headers.value("authorization"), "Basic " + QByteArray("alice:new-only").toBase64());
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  const auto source = calDavSource(*app_, id);
+  EXPECT_TRUE(source.value("error").toString().isEmpty());
+  EXPECT_FALSE(source.value("lastSync").toString().isEmpty());
+  EXPECT_FALSE(source.value("writeEnabled").toBool());
+  EXPECT_EQ(source.value("id").toString(), id);
+  const bool usedReplacement =
+      server.lastRequest("PROPFIND /work/").headers.value("authorization") == "Basic " + QByteArray("alice:new-only").toBase64();
+  EXPECT_TRUE(usedReplacement);
   EXPECT_FALSE(app_->appSettingsJson().contains("new-only"));
-  app_->removeCalendarSubscription(id);
 }
 
 // A calendar collection read end to end: its meetings land as read-only
@@ -811,15 +850,19 @@ TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
   const QVariantMap r = app_->addCalDavCalendar(QStringLiteral("Team"), server.base() + QStringLiteral("/cal/"), {}, {}, 15);
   ASSERT_TRUE(r.value(QStringLiteral("ok")).toBool());
   const QString id = r.value(QStringLiteral("id")).toString();
+  const auto cleanup = qScopeGuard([this, id] {
+    if(app_) {
+      app_->removeCalendarSubscription(id);
+    }
+  });
   // A CalDAV UID is only unique in its own collection. The actual resource
   // address scopes it even on a read-only mirror, unlike a flat ICS feed.
   const auto href = QUrl(server.base() + QStringLiteral("/cal/a.ics")).toEncoded();
   const auto resource = QString::fromLatin1(QCryptographicHash::hash(href, QCryptographicHash::Sha256).toHex());
   const QString eventId = QStringLiteral("sub:%1:dav-%2-standup-1").arg(id, resource);
-  ASSERT_TRUE(heap::testing::waitUntil([&]() {
-    return app_->events()->indexOfId(eventId) >= 0;
-  }));
-  const QVariantMap sub = app_->calendarSubscriptions().first().toMap();
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  ASSERT_GE(app_->events()->indexOfId(eventId), 0);
+  const QVariantMap sub = calDavSource(*app_, id);
   EXPECT_EQ(sub.value(QStringLiteral("kind")).toString(), QStringLiteral("caldav"));
   const auto lastRead = sub.value("lastSync").toString();
   EXPECT_FALSE(lastRead.isEmpty());
@@ -835,22 +878,21 @@ TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
   // A broken next response must keep the last successfully mirrored events.
   server.route("REPORT /cal/", {207, "<d:multistatus xmlns:d=\"DAV:\"><d:response>", {}});
   app_->refreshCalendarSubscription(id);
-  ASSERT_TRUE(heap::testing::waitUntil([&]() {
-    return !app_->calendarSubscriptions().first().toMap().value(QStringLiteral("error")).toString().isEmpty();
-  }));
+  ASSERT_TRUE(waitForCalDavRead(*app_, id, server));
+  const auto failed = calDavSource(*app_, id);
+  ASSERT_FALSE(failed.value(QStringLiteral("error")).toString().isEmpty());
   EXPECT_GE(app_->events()->indexOfId(eventId), 0);
-  EXPECT_EQ(app_->calendarSubscriptions().first().toMap().value("lastSync").toString(), lastRead);
+  EXPECT_EQ(failed.value("lastSync").toString(), lastRead);
   app_->setCalendarSubscriptionAuto(id, false);
   app_->flushSave();
   app_.reset();
   app_ = std::make_unique<AppController>();
-  ASSERT_FALSE(app_->calendarSubscriptions().isEmpty());
-  const auto cached = app_->calendarSubscriptions().first().toMap();
+  const auto cached = calDavSource(*app_, id);
+  ASSERT_FALSE(cached.isEmpty());
   EXPECT_EQ(cached.value("lastSync").toString(), lastRead);
   EXPECT_TRUE(cached.value("cached").toBool());
   EXPECT_FALSE(cached.value("writeEnabled").toBool());
   EXPECT_GE(app_->events()->indexOfId(eventId), 0);
-  app_->removeCalendarSubscription(id);
 }
 
 // ─── Shortcut catalog ─────────────────────────────────────────────────
@@ -1334,7 +1376,6 @@ TEST(UiScale, StepsThroughTheScale) {
 }
 
 TEST_F(AppControllerTest, StepUiScaleWritesTheAppearanceSetting) {
-  const QVariantList steps{0.9, 1, 1.1, 1.25, 1.5};
   const auto stored = [this] {
     return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8())
         .object()
@@ -1350,23 +1391,23 @@ TEST_F(AppControllerTest, StepUiScaleWritesTheAppearanceSetting) {
   app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
 
   // Unset, the keys step from the default on screen, not from 100 % (SHELL-3).
-  const double def = app_->defaultUiScale(steps);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), def > 1.05 ? 1.25 : 1.1);
+  const double def = app_->defaultUiScale();
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), def > 1.05 ? 1.25 : 1.1);
   appearance.insert(QStringLiteral("uiScale"), 1.0);
   settings.insert(QStringLiteral("appearance"), appearance);
   app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.1);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.1);
   EXPECT_DOUBLE_EQ(stored().toDouble(), 1.1);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.25);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.5);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.25);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.5);
   QSignalSpy changed(app_.get(), &AppController::appSettingsJsonChanged);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.5);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.5);
   EXPECT_EQ(changed.count(), 0);  // at the top nothing changes
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(0, steps), def);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(0), def);
   EXPECT_FALSE(stored().isDouble()) << "reset is the default, not a pick of 100 % (IDIOT-SHELL-14)";
-  app_->stepUiScale(-1, steps);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1, steps), 0.9);
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1, steps), 0.9);
+  app_->stepUiScale(-1);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1), 0.9);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(-1), 0.9);
   // The rest of the appearance group is left alone.
   EXPECT_EQ(QJsonDocument::fromJson(app_->appSettingsJson().toUtf8())
                 .object()
@@ -1382,34 +1423,76 @@ TEST_F(AppControllerTest, StepUiScaleWritesTheAppearanceSetting) {
   appearance.insert(QStringLiteral("uiScale"), 3.0);
   settings.insert(QStringLiteral("appearance"), appearance);
   app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
-  EXPECT_DOUBLE_EQ(app_->stepUiScale(1, steps), 1.1);
-  app_->stepUiScale(0, steps);
+  EXPECT_DOUBLE_EQ(app_->stepUiScale(1), 1.1);
+  app_->stepUiScale(0);
 }
+
+#ifdef Q_OS_LINUX
+TEST_F(AppControllerTest, SystemScaleDoesNotWaitForDesktopSettings) {
+  const QTemporaryDir bin;
+  ASSERT_TRUE(bin.isValid());
+  QFile helper(bin.filePath(QStringLiteral("gsettings")));
+  ASSERT_TRUE(helper.open(QIODevice::WriteOnly));
+  // The reader can only finish once systemTextScale has returned control.
+  helper.write("#!/bin/sh\nread value\necho \"$value\"\n");
+  helper.close();
+  ASSERT_TRUE(helper.setPermissions(QFile::ReadOwner | QFile::ExeOwner));
+  const auto path = qgetenv("PATH");
+  const auto scale = qgetenv("HEAP_TEXT_SCALE");
+  const auto restore = qScopeGuard([&] {
+    qputenv("PATH", path);
+    if(scale.isNull()) {
+      qunsetenv("HEAP_TEXT_SCALE");
+    } else {
+      qputenv("HEAP_TEXT_SCALE", scale);
+    }
+  });
+  qputenv("PATH", QFile::encodeName(bin.path()));
+  qunsetenv("HEAP_TEXT_SCALE");
+  for(const QByteArray& response : {QByteArray("1.25\n"), QByteArray("unreadable\n"), QByteArray()}) {
+    double updated = 0;
+    QObject owner;
+    EXPECT_DOUBLE_EQ(heap::platform::systemTextScale(&owner,
+                                                     [&](double v) {
+                                                       updated = v;
+                                                     }),
+                     1.0);
+    auto* reader = owner.findChild<QProcess*>();
+    ASSERT_NE(reader, nullptr);
+    EXPECT_EQ(updated, 0);
+    QSignalSpy finished(reader, &QProcess::finished);
+    if(!response.isEmpty()) {
+      EXPECT_EQ(reader->write(response), response.size());
+    }
+    ASSERT_TRUE(finished.wait(3000));
+    EXPECT_DOUBLE_EQ(updated, response.startsWith("1.25") ? 1.25 : 0.0);
+  }
+}
+#endif
 
 // While the user has not picked a scale, the system's text size is the scale
 // (APP-183) — and Ctrl+= steps on from there, not from 100 %.
 TEST_F(AppControllerTest, UnsetUiScaleStartsFromTheSystemTextSize) {
-  const QVariantList steps{0.9, 1, 1.1, 1.25, 1.5};
   // A test run ignores the machine's own setting.
-  EXPECT_DOUBLE_EQ(app_->systemUiScale(steps), 1.0);
+  EXPECT_DOUBLE_EQ(app_->systemUiScale(), 1.0);
 
   qputenv("HEAP_TEXT_SCALE", "125");
   const auto restore = qScopeGuard([] {
     qunsetenv("HEAP_TEXT_SCALE");
   });
   AppController large;
-  EXPECT_DOUBLE_EQ(large.systemUiScale(steps), 1.25);
+  EXPECT_DOUBLE_EQ(large.systemUiScale(), 1.25);
   QJsonObject settings = QJsonDocument::fromJson(large.appSettingsJson().toUtf8()).object();
   QJsonObject appearance = settings.value(QStringLiteral("appearance")).toObject();
   appearance.remove(QStringLiteral("uiScale"));
   settings.insert(QStringLiteral("appearance"), appearance);
   large.setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
-  EXPECT_DOUBLE_EQ(large.stepUiScale(1, steps), 1.5);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(1), 1.5);
   // Once picked, the pick wins over the system.
-  EXPECT_DOUBLE_EQ(large.stepUiScale(-1, steps), 1.25);
-  EXPECT_DOUBLE_EQ(large.stepUiScale(-1, steps), 1.1);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(-1), 1.25);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(-1), 1.1);
   // Reset goes back to where it started, not to 100 % (IDIOT-SHELL-14).
-  EXPECT_DOUBLE_EQ(large.stepUiScale(0, steps), 1.25);
+  EXPECT_DOUBLE_EQ(large.stepUiScale(0), 1.25);
 }
 
 TEST_F(AppControllerTest, ResetShortcutRestoresAndSwaps) {
@@ -1955,7 +2038,11 @@ TEST_F(AppControllerTest, ATaskIsFindableInThePaletteBeforeTheSaveDebounceFires)
   app_->saveTask(draft);
 
   bool found = false;
-  for(const QVariant& v : app_->commandPaletteEntries()) {
+  const auto results = app_->commandLine(QStringLiteral("quokka"), 50).value("tasks").toList();
+  ASSERT_TRUE(std::any_of(results.cbegin(), results.cend(), [](const QVariant& row) {
+    return row.toMap().value("id").toString() == QLatin1String("LTE-9100");
+  }));
+  for(const QVariant& v : app_->commandPaletteEntries({QStringLiteral("LTE-9100")})) {
     if(v.toMap().value(QStringLiteral("taskId")).toString() == QStringLiteral("LTE-9100")) {
       found = true;
     }
@@ -1970,7 +2057,7 @@ TEST_F(AppControllerTest, ATaskIsFindableInThePaletteBeforeTheSaveDebounceFires)
   app_->saveTask(edit);
 
   bool renamed = false;
-  for(const QVariant& v : app_->commandPaletteEntries()) {
+  for(const QVariant& v : app_->commandPaletteEntries({QStringLiteral("LTE-9100")})) {
     const QVariantMap m = v.toMap();
     if(m.value(QStringLiteral("taskId")).toString() == QStringLiteral("LTE-9100")) {
       renamed = m.value(QStringLiteral("label")).toString().contains(QStringLiteral("wombat"));
@@ -1997,7 +2084,7 @@ TEST_F(AppControllerTest, CommandPaletteEntriesCarryBodyText) {
   app_->setNotesState(QStringLiteral("a note mentioning platypus somewhere"));
   app_->flushSave();
 
-  const QVariantList entries = app_->commandPaletteEntries();
+  const QVariantList entries = app_->commandPaletteEntries({QStringLiteral("LTE-9001")});
   bool taskBodyOk = false;
   bool noteOk = false;
   for(const QVariant& v : entries) {
@@ -2689,6 +2776,228 @@ heap::integrations::ExternalTask ghIssue(const QString& id, const QString& url, 
 }
 
 }  // namespace
+
+namespace {
+template<typename Model, typename Item>
+void checkFirstRowIndex() {
+  Model model;
+  QVector<Item> rows(96);
+  for(int row = 0; row < rows.size(); ++row) {
+    rows[row].id = QString::number(row);
+  }
+  rows[60].id = rows.at(4).id;
+  rows[60].title = "second";
+  model.reset(rows);
+  EXPECT_EQ(model.indexOfId("4"), 4);
+  EXPECT_EQ(model.indexOfId("4"), 4);
+  EXPECT_EQ(model.indexOfId("95"), 95);
+  EXPECT_EQ(model.indexOfId("4"), 4);
+
+  // Subscribers must already see the current order when a notification fires.
+  const auto verify = [&]() {
+    QSet<QString> seen;
+    for(int row = 0; row < model.rowCount(); ++row) {
+      const auto& id = model.items().at(row).id;
+      if(!seen.contains(id)) {
+        seen.insert(id);
+        EXPECT_EQ(model.indexOfId(id), row);
+      }
+    }
+    EXPECT_EQ(model.indexOfId("missing"), -1);
+  };
+  QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model, verify);
+  QObject::connect(&model, &QAbstractItemModel::rowsRemoved, &model, verify);
+  QObject::connect(&model, &QAbstractItemModel::modelReset, &model, verify);
+
+  auto edit = rows.at(4);
+  edit.title = "first";
+  model.upsert(edit);
+  EXPECT_EQ(model.items().at(4).title, "first");
+  EXPECT_EQ(model.items().at(60).title, "second");
+  Item appended;
+  appended.id = "new";
+  model.upsert(appended);
+  EXPECT_EQ(model.indexOfId("new"), 96);
+  model.insertAt(0, edit);
+  EXPECT_EQ(model.indexOfId("4"), 0);
+  model.removeById("4");
+  EXPECT_EQ(model.indexOfId("4"), 4);
+  model.removeById("4");
+  ASSERT_EQ(model.indexOfId("4"), 59);
+  EXPECT_EQ(model.items().at(59).title, "second");
+
+  // Same size, different order and one fewer ID after a profile switch.
+  rows.swapItemsAt(0, 95);
+  model.reset(rows);
+  EXPECT_EQ(model.indexOfId("new"), -1);
+  EXPECT_EQ(model.indexOfId("95"), 0);
+  model.reset({});
+  EXPECT_EQ(model.indexOfId("95"), -1);
+  model.upsert(appended);
+  EXPECT_EQ(model.indexOfId("new"), 0);
+}
+}  // namespace
+
+TEST(NoteModelIndex, EditsAndUndoKeepTheFirstDuplicate) {
+  checkFirstRowIndex<NoteModel, Note>();
+}
+
+TEST(EventModelIndex, EditsAndUndoKeepTheFirstDuplicate) {
+  checkFirstRowIndex<EventModel, CalEvent>();
+}
+
+TEST(TaskModelIndex, AppendsAreVisibleToObserversEvenAfterRowsShiftOrTheProfileResets) {
+  TaskModel model;
+  model.reset({mkTask("A", "first")});
+  EXPECT_EQ(model.indexOfId("A"), 0);
+  int observed = 0;
+  QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model, [&](const QModelIndex&, int first, int last) {
+    for(int row = first; row <= last; ++row) {
+      ++observed;
+      EXPECT_EQ(model.indexOfId(model.items().at(row).id), row);
+    }
+  });
+  model.upsert(mkTask("B", "second"));
+  model.insertAt(0, mkTask("C", "top"));
+  EXPECT_EQ(model.indexOfId("B"), 2);
+  model.removeById("A");
+  model.upsert(mkTask("D", "last"));
+  EXPECT_EQ(model.indexOfId("A"), -1);
+  EXPECT_EQ(model.indexOfId("B"), 1);
+  EXPECT_EQ(model.indexOfId("D"), 2);
+  model.reset({mkTask("D", "another profile")});
+  model.upsert(mkTask("B", "new card"));
+  EXPECT_EQ(model.indexOfId("C"), -1);
+  EXPECT_EQ(model.indexOfId("D"), 0);
+  EXPECT_EQ(model.indexOfId("B"), 1);
+  EXPECT_EQ(observed, 4);
+}
+
+TEST_F(AppControllerTest, TrackerPullProtectsAmbiguousNumbersAndUsesExactAddressesOnTheNextPull) {
+  auto a = ghIssue("5", "https://one.invalid/acme/api/issues/5", "one");
+  auto b = ghIssue("5", "https://two.invalid/acme/api/issues/5", "two");
+  a.project = b.project = "acme/api";
+  const auto first = app_->mergeExternalTasks("github", "github-", {a, b}, true);
+  ASSERT_EQ(first.added, 2);
+  auto mine = app_->tasks()->items().at(0);
+  const auto due = QDateTime(QDate(2027, 3, 10), QTime(14, 30));
+  heap::local::setMyDue(mine, due, true);
+  heap::local::setMyPriority(mine, "P0");
+  mine.local.commentDraft = "still typing";
+  mine.estimateMinutes = 45;
+  mine.scheduledMinutes = 75;
+  app_->tasks()->upsert(mine);
+  auto another = mine;
+  another.id = "other-connection";
+  another.externalMeta.scope = "e7603acb-6e5f-4ae3-827e-5d13239dd333:abcdef";
+  app_->tasks()->upsert(another);
+
+  const auto snapshot = app_->tasks()->items();
+  const auto partial = app_->mergeExternalTasks("github", "github-", {ghIssue("5", {}, "unaddressed")}, true);
+  EXPECT_EQ(partial.added, 0);
+  EXPECT_EQ(partial.updated, 0);
+  EXPECT_EQ(partial.gone, 0);
+  EXPECT_EQ(partial.outOfScope, 0);
+  EXPECT_EQ(app_->tasks()->items(), snapshot);
+
+  a.title = "one changed";
+  a.dueAt = due.addDays(1);
+  a.priority = "High";
+  const auto exact = app_->mergeExternalTasks("github", "github-", {b, a}, true);
+  EXPECT_EQ(exact.updated, 1);
+  ASSERT_EQ(app_->tasks()->rowCount(), 3);
+  const auto& updated = app_->tasks()->items().at(0);
+  EXPECT_EQ(updated.id, mine.id);
+  EXPECT_EQ(updated.title, a.title);
+  EXPECT_EQ(updated.dueAt, a.dueAt);
+  EXPECT_EQ(heap::local::effectiveDueAt(updated), due);
+  EXPECT_TRUE(heap::local::effectiveDueHasTime(updated));
+  EXPECT_EQ(heap::local::effectivePriority(updated), "P0");
+  EXPECT_EQ(updated.local, mine.local);
+  EXPECT_EQ(updated.estimateMinutes, 45);
+  EXPECT_EQ(updated.scheduledMinutes, 75);
+  EXPECT_EQ(app_->tasks()->items().at(1), snapshot.at(1));
+  EXPECT_EQ(app_->tasks()->items().at(2), another);
+}
+
+TEST_F(AppControllerTest, TrackerPullRebuildsItsIndexInTheOwningProfile) {
+  const auto owner = app_->activeProfileId();
+  auto issue = ghIssue("8", "https://one.invalid/issues/8", "original");
+  const auto initial = app_->mergeExternalTasks("github", "github-", {issue}, true);
+  ASSERT_EQ(initial.addedIds.size(), 1);
+  const auto id = initial.addedIds.first();
+  const auto other = app_->createProfile("Tracker batch isolation");
+  ASSERT_FALSE(other.isEmpty());
+  const auto restore = qScopeGuard([&]() {
+    app_->setActiveProfileId(owner);
+    app_->deleteProfile(other);
+  });
+  app_->tasks()->reset({mkTask("first", "private"), mkTask(id, "unrelated")});
+  const auto local = app_->tasks()->items();
+  ASSERT_EQ(app_->tasks()->indexOfId(id), 1);
+  issue.title = "updated";
+  app_->mergeExternalTasks("github", "github-", {issue}, true);
+  EXPECT_EQ(app_->tasks()->items(), local);
+
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->mergeExternalTasks("github", "github-", {issue}, true).updated, 1);
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  EXPECT_EQ(app_->tasks()->indexOfId(id), 0);
+  EXPECT_EQ(app_->tasks()->items().at(0).title, issue.title);
+}
+
+TEST_F(AppControllerTest, TrackerPullTracksAddressRepairsAndRepeatedRowsWithinOneBatch) {
+  auto legacy = mkTask("old-id", "before");
+  legacy.externalProvider = "github";
+  legacy.externalId = "5";
+  legacy.externalMeta.project = "ACME/api";
+  legacy.local.commentDraft = "keep";
+  app_->tasks()->reset({legacy});
+  auto repair = ghIssue("5", "https://one.invalid/acme/api/issues/5", "after");
+  repair.project = "acme/api";
+  auto renamed = repair;
+  renamed.externalId = "6";
+  auto fresh = ghIssue("5", {}, "another card");
+  fresh.project = repair.project;
+  const auto pull = app_->mergeExternalTasks("github", "github-", {repair, renamed, fresh, fresh}, true);
+  ASSERT_EQ(app_->tasks()->rowCount(), 2);
+  EXPECT_EQ(pull.added, 1);
+  EXPECT_EQ(pull.updated, 2);
+  const auto& restored = app_->tasks()->items().at(0);
+  EXPECT_EQ(restored.id, legacy.id);
+  EXPECT_EQ(restored.externalId, renamed.externalId);
+  EXPECT_EQ(restored.externalUrl, repair.url);
+  EXPECT_EQ(restored.local.commentDraft, legacy.local.commentDraft);
+  EXPECT_EQ(app_->tasks()->items().at(1).title, fresh.title);
+}
+
+TEST_F(AppControllerTest, TrackerPullAppendsAfterTheCurrentColumnTailAcrossMovesAndDuplicates) {
+  auto moved = ghIssue("1", "https://one.invalid/issues/1");
+  ASSERT_EQ(app_->mergeExternalTasks("github", "github-", {moved}).added, 1);
+  auto top = app_->tasks()->items().at(0);
+  top.rank = 8192.5;
+  auto local = mkTask("local", "on my board");
+  local.rank = -9000.5;
+  auto archived = mkTask("archived", "also counts");
+  archived.archived = true;
+  archived.rank = -4000.5;
+  app_->tasks()->reset({top, local, archived});
+  auto prog = ghIssue("2", "https://one.invalid/issues/2");
+  auto todo = ghIssue("3", "https://one.invalid/issues/3");
+  auto more = ghIssue("4", "https://one.invalid/issues/4");
+  auto last = ghIssue("5", "https://one.invalid/issues/5");
+  prog.status = moved.status = more.status = "In Progress";
+  const auto result = app_->mergeExternalTasks("github", "github-", {prog, moved, todo, more, todo, last}, true);
+  ASSERT_EQ(result.added, 4);
+  EXPECT_EQ(result.updated, 1);
+  const auto& rows = app_->tasks()->items();
+  ASSERT_EQ(rows.size(), 7);
+  EXPECT_EQ(rows.at(0).status, "prog");
+  EXPECT_EQ(rows.at(3).rank, heap::state::kRankStep);
+  EXPECT_EQ(rows.at(4).rank, archived.rank + heap::state::kRankStep);
+  EXPECT_EQ(rows.at(5).rank, top.rank + heap::state::kRankStep);
+  EXPECT_EQ(rows.at(6).rank, archived.rank + 2 * heap::state::kRankStep);
+}
 
 // The bug: an "assigned to me" pull spans repos, and GitHub's externalId is the
 // bare issue number. #5 of repo A and #5 of repo B used to collapse onto one
@@ -3485,7 +3794,7 @@ TEST_F(AppControllerTest, ThePaletteFindsAMirroredIssueByItsTrackerKey) {
   app_->flushSave();
 
   bool found = false;
-  for(const QVariant& v : app_->commandPaletteEntries()) {
+  for(const QVariant& v : app_->commandPaletteEntries({QStringLiteral("github-1234")})) {
     const QVariantMap m = v.toMap();
     if(m.value(QStringLiteral("taskId")).toString() != QStringLiteral("github-1234")) {
       continue;

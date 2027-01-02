@@ -129,9 +129,10 @@ TestCase {
             }
             compare(dialog.options(), prior);
             const from = findChild(dialog.contentItem, "calendar-export-from");
-            const grid = findChild(dialog.contentItem, "date-picker-grid");
             from.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
+            const grid = findChild(dialog.contentItem, "date-picker-grid");
+            verify(!!grid);
             tryCompare(grid, "visible", true);
             keyClick(Qt.Key_PageDown);
             mouseClick(tc.win.contentItem, 8, 8, Qt.BackButton);
@@ -172,9 +173,9 @@ TestCase {
         // The popup is shown in the window overlay, outside its visual
         // content tree. Follow the owning sheet so other date pickers
         // elsewhere in Main cannot satisfy this assertion.
+        from.clicked();
         const today = findChild(dialog.contentItem, "date-picker-today");
         verify(!!today);
-        from.clicked();
         tryCompare(today, "visible", true);
         keyClick(Qt.Key_Right);
         keyClick(Qt.Key_Return);
@@ -212,9 +213,9 @@ TestCase {
         ev.rrule = "FREQ=WEEKLY;COUNT=3";
         AppController.saveEvent(ev);
         const search = popups().find(p => p.objectName === "calendar-meetings");
-        const panel = byName("event-panel");
+        let panel;
         const findButton = byName("calendar-find-meeting");
-        verify(!!search && !!panel && !!findButton);
+        verify(!!search && !!findButton);
         try {
             findButton.clicked();
             tryCompare(search, "opened", true);
@@ -233,6 +234,8 @@ TestCase {
             tryVerify(() => search.matches.length === 3);
             keyClick(Qt.Key_Down);
             keyClick(Qt.Key_Return);
+            tryVerify(() => tc.win._eventOpen);
+            panel = byName("event-panel");
             tryCompare(panel, "opened", true);
             compare(panel.masterId, ev.id);
             verify(sameDay(panel.originalDate, new Date(2031, 2, 19)));
@@ -254,7 +257,7 @@ TestCase {
             verify(sameDay(panel.originalDate, new Date(2031, 2, 26)));
         } finally {
             search.close();
-            panel.close();
+            panel?.close();
             AppController.deleteOccurrence(ev.id, tc.wed, "all");
         }
     }
@@ -287,9 +290,8 @@ TestCase {
         AppController.selectedDate = tc.wed;
         AppController.currentView = "week";
         const cap = popups().find(p => p.objectName === "event-capture");
-        const panel = byName("event-panel");
         const plus = byName("calendar-new-event");
-        verify(!!plus && !!cap && !!panel);
+        verify(!!plus && !!cap);
         const record = (id) => tc.events.push(id);
         cap.created.connect(record);
         try {
@@ -304,8 +306,9 @@ TestCase {
                 compare(tc.events.length, edit ? 2 : 1);
                 const id = tc.events[tc.events.length - 1];
                 compare(AppController.currentView, "week");
-                tryCompare(panel, "opened", edit);
+                tryCompare(tc.win, "_eventOpen", edit);
                 if (edit) {
+                    const panel = byName("event-panel");
                     compare(panel.eventId, id);
                     verify(sameDay(panel.pickedDate, tc.wed));
                     const note = findChild(panel, "event-meeting-note");
@@ -317,7 +320,7 @@ TestCase {
             }
         } finally {
             cap.created.disconnect(record);
-            panel.close();
+            tc.win.eventEditor?.close();
             cap.close();
         }
     }

@@ -135,7 +135,7 @@ Item {
         onTriggered: {
             if (!group.host._sameDocument || !group.host._editable) return;
             if (group.host.interceptPaste) group.host.pasteRequested();
-            else group.host.editor.paste();
+            else group.host.pastePlain();
         }
     }
     // Every field here keeps plain text or Markdown, so a paste never brings
@@ -147,7 +147,7 @@ Item {
         text: I18n.t("textmenu.pastePlain")
         keyText: AppController.keyText("Ctrl+Shift+V")
         enabled: group.host._editable && !!group.host.editor.canPaste
-        onTriggered: if (group.host._sameDocument && enabled) group.host.editor.paste()
+        onTriggered: if (group.host._sameDocument && enabled) group.host.pastePlain()
     }
     AppMenuSeparator { visible: group.host.taskLink && !group.host._secret }
     AppMenuItem {

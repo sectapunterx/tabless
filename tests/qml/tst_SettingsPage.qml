@@ -388,6 +388,19 @@ TestCase {
         }
     }
 
+    function test_palette_index_preserves_order_and_provider_scope() {
+        const sv = make();
+        sv.searchText = "theme";
+        const items = sv.searchIndex;
+        const index = Idx.destinationIndex(items);
+        for (const q of ["", "th", "THE", "them", "theme", "  ТЁМНАЯ  ", "светлая тема", "тема светлая",
+                         "Focus", "backup", "restore", "авто", "git", "gitlab", "Jira permissions",
+                         "писать в Jira", "token GitLab", "подключить github", "zqxlook"]) {
+            const keys = hit => [hit.item.id, hit.item.provider || "", hit.exact];
+            compare(Idx.indexedDestinations(index, q).map(keys), Idx.destinations(items, q).map(keys), q);
+        }
+    }
+
     function test_palette_targets_theme_and_available_providers_by_intent() {
         const sv = make();
         sv.searchText = "theme";
@@ -520,6 +533,8 @@ TestCase {
                     ["напоминание", "settings.notif.desktopNotif"], ["reminder", "settings.notif.desktopNotif"],
                     ["резервное   копирование", "settings.data.backups"], ["backup", "settings.data.backups"],
                     ["обновить приложение", "settings.about.updates"], ["обновлять задачи", "settings.trk.live"],
+                    ["диагностика", "settings.about.logs"], ["diagnostics", "settings.about.logs"],
+                    ["тормозит", "settings.about.logs"], ["performance", "settings.about.logs"],
                     ["синхронизировать данные", "settings.sync.group"], ["писать в jira", "settings.trk.group.access"]
                 ]) {
                     sv.searchText = q;

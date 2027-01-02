@@ -116,10 +116,7 @@ ColumnLayout {
     visible: root.inPopover || root.hasAny
     onVisibleChanged: {
         if (root.inPopover && root.visible) root._rev++;
-        if (!root.visible) {
-            root._focusKey = "";
-            personMenu.close();
-        }
+        if (!root.visible) root._focusKey = "";
     }
 
     property var viewer: null
@@ -188,6 +185,7 @@ ColumnLayout {
 
     PersonMenu {
         id: personMenu
+        viewActive: root.visible && root.open
         showDone: true
         onEditRequested: (id) => root.personEditRequested(id)
         onLinksRequested: (id) => root.personRequested(id)
@@ -334,11 +332,11 @@ ColumnLayout {
                 anchors.margins: root.inPopover && rowCA.keyboardFocused && AppController.keyboardNavigation ? 4 : 0
                 label: [row.displayName, row.sub].filter(Boolean).join(" · ")
                 tip: [row.displayName, row.address, row.sub].filter(Boolean).join(" · ")
-                showTip: rowCA.hovered && !personMenu.visible && !personMenu.confirmation.visible
+                showTip: rowCA.hovered && !personMenu.showing
                          && !row.hasFocus && (nameLabel.truncated || question.truncated || !!row.address)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onActivated: row.open()
-                onContextRequested: if (row.person) personMenu.openFor(row.d)
+                onContextRequested: if (row.person && root.matches(row.modelData)) personMenu.openFor(row.d)
                 returnActivates: false
                 // Del is the board's "delete the selection" elsewhere: here
                 // it is "Готово" (Main asks the row first).
@@ -351,7 +349,7 @@ ColumnLayout {
                     return true;
                 }
                 Keys.onShortcutOverride: e => {
-                    if (row.person && e.matches(StandardKey.Copy)) e.accepted = true;
+                    if (row.person && (e.matches(StandardKey.Copy) || personMenu.menuKey(e))) e.accepted = true;
                 }
                 Keys.onPressed: (e) => {
                     if (row.person && e.matches(StandardKey.Copy)) {
@@ -374,7 +372,7 @@ ColumnLayout {
                     } else if (e.key === Qt.Key_Backspace && row.person && row.waiting) {
                         if (!e.isAutoRepeat) root.move(row.d.id, row.index, "todo", row.hasFocus);
                         e.accepted = true;
-                    } else if (row.person && (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier)))) {
+                    } else if (row.person && personMenu.menuKey(e)) {
                         if (!e.isAutoRepeat && root.matches(row.modelData)) personMenu.openFor(row.d, row);
                         e.accepted = true;
                     } else if (e.key === Qt.Key_Down && row.index + 1 < rowsRep.count) {

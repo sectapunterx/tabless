@@ -86,18 +86,18 @@ TestCase {
 
         const sb = byName("sidebar");
         const mc = byName("main-column");
-        const bar = byName("ws-studio-bar");
-        verify(sb !== null && mc !== null && bar !== null);
+        verify(sb !== null && mc !== null);
         verify(sb.x < mc.x);
-        verify(bar.implicitHeight >= 52);
-        verify(!bar.visible);
+        verify(byName("ws-studio-bar") === null);
         verify(byName("customize-drawer") === null);
     }
 
     function test_02_transactional_cancel_and_sidebar_reorder() {
         Workspace.enterEdit();
         compare(Workspace.editMode, true);
-        verify(byName("ws-studio-bar").visible);
+        const bar = byName("ws-studio-bar");
+        verify(bar !== null && bar.visible);
+        verify(bar.implicitHeight >= 52);
         verify(byName("ws-btn-elements").visible);
         verify(byName("sidebar-add-screen").visible);
 
@@ -500,7 +500,7 @@ TestCase {
         compare(Workspace.todayCanvasWidgets.length, 6);
         tryVerify(function () {
             const cd = byName("custom-dashboard-view");
-            return cd !== null && cd.visible && cd.pageId === "__today__";
+            return cd !== null && cd.visible && cd.pageId === "__today__" && cd.width > 0;
         }, 2000);
 
         // Adding a widget onto "__today__" still creates 0 customPages

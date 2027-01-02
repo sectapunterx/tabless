@@ -6,8 +6,8 @@ import TodoCpp
 import "DesktopKeys.js" as DesktopKeys
 import "PopupStack.js" as PopupStack
 
-// The editable fields are the entire payload. Nothing from a log or a
-// ticket is read until its box is checked. Copy never opens a browser.
+// Only the fields shown here are sent. Technical details are opt-in.
+// The report never reads tickets or notes. Copy never opens a browser.
 Popup {
     id: root
     objectName: "report-issue"
@@ -27,18 +27,15 @@ Popup {
 
     signal noticeRequested(string text)
     property bool withDiagnostics: false
-    property bool withTitles: false
     property bool failed: false
     property bool opening: false
     property string owner: ""
     property string ownerKey: ""
     property var drafts: ({})
     property string originalDiagnostics: ""
-    property string originalTitles: ""
-    property bool readTitles: false
     property bool readDiagnostics: false
-    readonly property string preview: [message.value, withDiagnostics ? diagnostics.value : "",
-                                        withTitles ? titles.value : ""].filter(s => s.trim().length).join("\n\n")
+    readonly property string preview: [message.value, withDiagnostics ? diagnostics.value : ""]
+        .filter(s => s.trim().length).join("\n\n")
     readonly property bool fits: AppController.issueReportFits(root.preview)
     readonly property bool current: root.owner.length > 0 && root.owner === AppController.activeProfileId
     onPreviewChanged: root.failed = false
@@ -55,19 +52,14 @@ Popup {
     }
     function resetExtras() {
         root.withDiagnostics = false;
-        root.withTitles = false;
         root.readDiagnostics = false;
-        root.readTitles = false;
         diagnostics.value = "";
-        titles.value = "";
         root.originalDiagnostics = "";
-        root.originalTitles = "";
     }
-    // Keep only the user's message for this session. Diagnostics and task
-    // titles always require a new opt-in. Warn before dropping manual edits.
+    // Keep only the message. Diagnostics require a fresh opt-in on each open.
     function dismissTop() {
         if (!root.opened || discardExtras.visible) return false;
-        if (diagnostics.value !== root.originalDiagnostics || titles.value !== root.originalTitles)
+        if (diagnostics.value !== root.originalDiagnostics)
             discardExtras.open();
         else root.close();
         return true;
@@ -237,29 +229,6 @@ Popup {
                     label: I18n.t("report.diag")
                     mono: true
                     visible: root.withDiagnostics
-                }
-                Check {
-                    objectName: "report-issue-titles"
-                    text: I18n.t("report.titles").arg(AppController.profileById(root.owner).name || root.owner)
-                    checked: root.withTitles
-                    onToggled: {
-                        if (!root.current) return;
-                        if (!root.readTitles) {
-                            const list = AppController.todayData(AppController.today, false).inProgress || [];
-                            root.originalTitles = list.length ? I18n.t("report.titlesHead") + "\n"
-                                + list.map(t => "- " + (t.title || t.id)).join("\n") : "";
-                            titles.value = root.originalTitles;
-                            root.readTitles = true;
-                        }
-                        root.withTitles = !root.withTitles;
-                    }
-                }
-                Part {
-                    id: titles
-                    name: "report-issue-task-list"
-                    label: I18n.t("report.titlesHead")
-                    hint: I18n.t("report.noTitles")
-                    visible: root.withTitles
                 }
             }
         }

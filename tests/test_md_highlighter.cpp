@@ -132,6 +132,20 @@ TEST(MdHighlighter, LogLevelsStandOutFromTimeAndMessage) {
   EXPECT_FALSE(h.isItalicAt(1, 0));
 }
 
+TEST(MdHighlighter, OptionalGlyphSubstitutionIsDisabledOnlyInsideLogs) {
+  const Highlighted h(QStringLiteral(
+      "Text != body\n```log\n12:00:00 ERROR src/file.cpp:72 \"x!=0\"\n12:00:01 WARN повтор\n```\n```cpp\nif (x != y) {}\n```\n"));
+  const auto literal = [&h](int line, int column) {
+    return (h.formatAt(line, column).fontStyleStrategy() & QFont::PreferNoShaping) != 0;
+  };
+  EXPECT_FALSE(literal(0, 5));
+  for(const int column : {0, 9, 14, 17, 32}) {
+    EXPECT_TRUE(literal(2, column)) << column;
+  }
+  EXPECT_TRUE(literal(3, 10));
+  EXPECT_FALSE(literal(6, 6));
+}
+
 TEST(MdHighlighter, HashIsNotACommentInACppFence) {
   const Highlighted h(QStringLiteral("```cpp\n#include <vector>\nint x = 1;\n```\n"));
   EXPECT_FALSE(looksLikeComment(h, 1, 0)) << "#include is a directive, not a comment";
@@ -542,6 +556,9 @@ TEST(MdHighlighterRich, MovingThroughLongCodePreservesSyntaxAndRevealsBothFences
   };
   const QTextCharFormat comment = r.formatAt(250, 19);
   ASSERT_NE(comment, r.formatAt(250, 0));
+  // Populate the same visible range index the editor uses while scrolling.
+  ASSERT_FALSE(r.m_hl.viewportDecorations(0, 400).isEmpty());
+  ASSERT_EQ(r.m_hl.fencedCode(0), body.chopped(1));
   EXPECT_TRUE(hidden(0));
   EXPECT_TRUE(hidden(501));
   for(const int line : {1, 250, 500, 35, 503}) {
@@ -693,6 +710,45 @@ TEST(MdHighlighterRich, ATaskIdIsAsWideAsItsPill) {
 
 // Notes' columns (dogfood 2026-10-19): prose stops at the text column, code
 // and tables run on to the code column - in rich and in the source modes.
+TEST(MdHighlighterRich, ResizingColumnsCoalescesLayoutWithoutReparsingEveryLine) {
+  class CountingHighlighter final : public heap::md::MdHighlighter {
+   public:
+    int passes = 0;
+
+    void highlightBlock(const QString& text) override {
+      ++passes;
+      MdHighlighter::highlightBlock(text);
+    }
+  };
+
+  QTextDocument doc;
+  CountingHighlighter hl;
+  hl.setDocument(&doc);
+  hl.setLivePreview(true);
+  QVariantMap metrics{{"body", 15}, {"leading", 1.7}, {"codePad", 5}};
+  hl.setMetrics(metrics);
+  doc.setPlainText(QStringLiteral("An `example` line\n").repeated(500));
+  doc.documentLayout();
+  hl.rehighlight();
+  QCoreApplication::processEvents();
+  hl.passes = 0;
+  for(const int width : {48, 96, 180}) {
+    metrics.insert(QStringLiteral("proseRight"), width);
+    hl.setMetrics(metrics);
+  }
+  EXPECT_EQ(hl.passes, 0);
+  QCoreApplication::processEvents();
+  EXPECT_DOUBLE_EQ(doc.firstBlock().blockFormat().rightMargin(), 180.0);
+  EXPECT_FALSE(doc.isUndoAvailable());
+
+  for(const char* key : {"codePad", "ticketScale", "ticketChrome", "body"}) {
+    hl.passes = 0;
+    metrics.insert(QLatin1String(key), metrics.value(QLatin1String(key)).toReal() + 1);
+    hl.setMetrics(metrics);
+    EXPECT_EQ(hl.passes, doc.blockCount()) << key;
+  }
+}
+
 TEST(MdHighlighterRich, ProseAndCodeKeepTheirOwnColumns) {
   const QString text = QStringLiteral("Some text\n\n```cpp\nint x = 1;\n```\n\n| a | b |\n|---|---|\n\n    indented\n");
   for(const bool rich : {true, false}) {
@@ -740,6 +796,51 @@ TEST(MdHighlighterLive, TableCellsCarryTheirFormulasTypeset) {
   EXPECT_EQ(plain.at(0), QString(QChar(0x221E)) + QStringLiteral(" x"));
   EXPECT_FALSE(html.at(0).contains(QLatin1Char('$')));
   EXPECT_EQ(plain.at(1), QStringLiteral("a"));
+}
+
+TEST(MdHighlighterLive, TableCacheDropsColdBytesAndKeepsFrequentlyUsedFormulas) {
+  using heap::md::MdHighlighter;
+  const QString hotKey = QStringLiteral("$\\infty$ **kept**");
+  const QString coldKey = QStringLiteral("[cold](link) & discarded");
+  const QString hot = MdHighlighter::cellHtml(hotKey, nullptr);
+  const QString cold = MdHighlighter::cellHtml(coldKey, nullptr);
+
+  // Keep the original buffers alive. Cached QStrings share their data, so
+  // we can check eviction without a timer or exposing cache internals.
+  const QString padding(4096, QLatin1Char('x'));
+  for(int row = 0; row < 64; ++row) {
+    const QString key = QString::number(row) + padding;
+    ASSERT_EQ(MdHighlighter::cellHtml(key, nullptr), key);
+    const QString again = MdHighlighter::cellHtml(hotKey, nullptr);
+    ASSERT_EQ(again.constData(), hot.constData());
+  }
+  QStringList plain{QStringLiteral("first")};
+  EXPECT_EQ(MdHighlighter::cellHtml(hotKey, &plain), hot);
+  const QString rendered = MdHighlighter::cellHtml(coldKey, &plain);
+  EXPECT_EQ(rendered, cold);
+  EXPECT_NE(rendered.constData(), cold.constData());
+  EXPECT_EQ(plain,
+            (QStringList{QStringLiteral("first"), QString(QChar(0x221E)) + QStringLiteral(" kept"), QStringLiteral("cold & discarded")}));
+}
+
+TEST(MdHighlighterLive, LargeTableCellsRenderInFullWithoutRetainingInputOrExpandedMarkup) {
+  using heap::md::MdHighlighter;
+  // A short-lived scratch buffer with a tiny key must not be pinned.
+  QString scratch = QStringLiteral("**tiny** [value](url)");
+  scratch.reserve(512 * 1024LL);
+  EXPECT_EQ(MdHighlighter::cellHtml(scratch, nullptr), QStringLiteral("tiny value"));
+  EXPECT_TRUE(scratch.isDetached());
+
+  for(const QString& body : {QString(80000, QLatin1Char('x')), QString(18000, QLatin1Char('&'))}) {
+    const QString key = body + QStringLiteral(" **end**");
+    QStringList plain;
+    const QString first = MdHighlighter::cellHtml(key, &plain);
+    const QString again = MdHighlighter::cellHtml(key, nullptr);
+    EXPECT_EQ(first, body.toHtmlEscaped() + QStringLiteral(" end"));
+    EXPECT_EQ(again, first);
+    EXPECT_NE(first.constData(), again.constData());
+    EXPECT_EQ(plain, QStringList{body + QStringLiteral(" end")});
+  }
 }
 
 // Review 2026-10-19: decorations() runs on every keystroke in rich mode and
@@ -1060,6 +1161,159 @@ TEST(TableGrid, ALongCellWrapsAndItsRowGrows) {
   EXPECT_DOUBLE_EQ(heap::md::wrappedTextHeight(QString(), style.body, 50), line) << "an empty cell is a line";
 }
 
+TEST(MdHighlighterLive, PastedLogSharesCaretBoundsBeforeTheFirstViewport) {
+  QString body;
+  constexpr int rows = 5000;
+  for(int i = 0; i < rows; ++i) {
+    if(i > 0) {
+      body += QLatin1Char('\n');
+    }
+    body += QStringLiteral("12:31:45 INFO request %1 completed").arg(i);
+  }
+  QTextDocument doc;
+  CountingHighlighter hl;
+  hl.setDocument(&doc);
+  doc.setPlainText(QStringLiteral("After"));
+  doc.documentLayout();
+  hl.setLivePreview(true);
+  hl.setRevealRange(0, 0);
+
+  // Ctrl+V inserts everything in one edit. The caret moves from the new
+  // opening marker to the following paragraph before the event loop runs.
+  QTextCursor cursor(&doc);
+  cursor.beginEditBlock();
+  cursor.insertText(QStringLiteral("```log\n") + body + QStringLiteral("\n```\n"));
+  cursor.endEditBlock();
+  ASSERT_EQ(doc.blockCount(), rows + 3);
+  hl.calls = 0;
+  hl.setRevealRange(cursor.position(), cursor.position());
+  EXPECT_LE(hl.calls, 2);
+  EXPECT_TRUE(rowHidden(doc, 0));
+  EXPECT_TRUE(rowHidden(doc, rows + 1));
+  EXPECT_EQ(hl.fencedCode(0), body);
+
+  const int middle = doc.findBlockByNumber(rows / 2).position();
+  hl.calls = 0;
+  hl.setRevealRange(middle, middle);
+  EXPECT_EQ(hl.calls, 2);
+  EXPECT_FALSE(rowHidden(doc, 0));
+  EXPECT_FALSE(rowHidden(doc, rows + 1));
+  hl.calls = 0;
+  hl.setRevealRange(middle + 1, middle + 1);
+  EXPECT_EQ(hl.calls, 0);
+}
+
+TEST(MdHighlighterLive, UnindexedLogWithPipesAndAdjacentCsvRevealIndependently) {
+  Rich r(QStringLiteral("```log\n| INFO | 42 |\n```\n```csv\nfirst,last\nalpha,beta\n```\nAfter"));
+  const auto pos = [&](int row) {
+    return r.m_doc.findBlockByNumber(row).position();
+  };
+  r.m_hl.setRevealRange(pos(1), pos(1));
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("| INFO | 42 |"));
+  EXPECT_FALSE(rowHidden(r.m_doc, 0));
+  EXPECT_FALSE(rowHidden(r.m_doc, 2));
+  EXPECT_TRUE(rowHidden(r.m_doc, 4));
+  EXPECT_TRUE(rowHidden(r.m_doc, 5));
+
+  r.m_hl.setRevealRange(pos(1), pos(5));
+  for(int row = 0; row <= 6; ++row) {
+    EXPECT_FALSE(rowHidden(r.m_doc, row)) << row;
+  }
+  r.m_hl.setRevealRange(pos(5), pos(5));
+  EXPECT_TRUE(rowHidden(r.m_doc, 0));
+  EXPECT_TRUE(rowHidden(r.m_doc, 2));
+  EXPECT_FALSE(rowHidden(r.m_doc, 4));
+  EXPECT_FALSE(rowHidden(r.m_doc, 5));
+  r.m_hl.setRevealRange(pos(7), pos(7));
+  for(int row = 3; row <= 6; ++row) {
+    EXPECT_TRUE(rowHidden(r.m_doc, row)) << row;
+  }
+  EXPECT_TRUE(r.m_hl.fencedCode(pos(3)).isEmpty());
+  const QVariantList boxes = r.m_hl.viewportDecorations(0, 0);
+  ASSERT_EQ(boxes.size(), 2);
+  EXPECT_EQ(boxes.last().toMap().value("kind").toString(), QStringLiteral("table"));
+}
+
+TEST(MdHighlighterLive, CaretBoundsAreInvalidatedWhenClosingMarkerIsEditedUndoneAndRedone) {
+  Rich r(QStringLiteral("```log\nERROR 42\n```\nAfter"));
+  const int inside = r.m_doc.findBlockByNumber(1).position();
+  r.m_hl.setRevealRange(inside, inside);
+  ASSERT_EQ(r.m_hl.fencedCode(0), QStringLiteral("ERROR 42"));
+
+  QTextCursor edit(r.m_doc.findBlockByNumber(2));
+  edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+  edit.insertText(QStringLiteral("end"));
+  r.m_hl.setRevealRange(inside + 1, inside + 1);
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty()) << "the caret cannot infer a missing closing marker";
+  r.m_doc.undo();
+  r.m_hl.setRevealRange(inside + 2, inside + 2);
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("ERROR 42"));
+  ASSERT_TRUE(r.m_doc.isRedoAvailable());
+  r.m_doc.redo();
+  r.m_hl.setRevealRange(inside + 3, inside + 3);
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty());
+  EXPECT_FALSE(r.m_hl.viewportDecorations(0, 0).value(0).toMap().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("ERROR 42\nend\nAfter"));
+}
+
+TEST(MdHighlighterLive, ScrollingWithinALogKeepsOnlyBoundsAndCopiesTheEntireBody) {
+  const QString prefix = QStringLiteral("Before\n```log\n");
+  const QString body = QStringLiteral("line\t1\n\n") + QStringLiteral("Build log\n").repeated(500) + QStringLiteral("  last\u00a0line  ");
+  const QString text = prefix + body + QStringLiteral("\n```\nAfter");
+  Rich r(text);
+  r.m_doc.setTextWidth(640);
+  const auto* layout = r.m_doc.documentLayout();
+  ASSERT_GT(layout->documentSize().height(), 500);
+  const int start = static_cast<int>(prefix.indexOf(QLatin1Char('`')));
+  for(const int line : {260, 20, 470, 300}) {
+    const qreal y = layout->blockBoundingRect(r.m_doc.findBlockByNumber(line)).top();
+    const auto slice = r.m_hl.viewportDecorations(y, 400);
+    ASSERT_EQ(slice.size(), 1);
+    const auto code = slice.front().toMap();
+    EXPECT_EQ(code.value("kind").toString(), QStringLiteral("code"));
+    EXPECT_EQ(code.value("start").toInt(), start);
+    EXPECT_EQ(code.value("bodyAt").toInt(), prefix.size());
+    EXPECT_EQ(code.value("end").toInt(), text.indexOf(QStringLiteral("\nAfter")));
+    EXPECT_TRUE(code.value("closed").toBool());
+    EXPECT_FALSE(code.contains("code")) << "a scroll must not copy all lines into the QML model";
+  }
+  EXPECT_EQ(r.m_hl.fencedCode(start), body);
+}
+
+TEST(MdHighlighterLive, FenceBoundsFollowEditsUndoAndDocumentChanges) {
+  QTextDocument replacement;
+  replacement.setPlainText(QStringLiteral("```cpp\nnext\n```"));
+  Rich r(QStringLiteral("```log\nfirst\n```\nafter"));
+  const auto code = [&]() {
+    return r.m_hl.viewportDecorations(0, 0).value(0).toMap();
+  };
+  ASSERT_TRUE(code().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("first"));
+
+  // No change in line count or document length. The old closing fence
+  // is now part of the text, together with everything that followed it.
+  QTextCursor edit(r.m_doc.findBlockByNumber(2));
+  edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+  edit.insertText(QStringLiteral("end"));
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty()) << "the old viewport cannot copy a stale range";
+  EXPECT_FALSE(code().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("first\nend\nafter"));
+  r.m_doc.undo();
+  ASSERT_TRUE(code().value("closed").toBool());
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("first"));
+
+  QTextCursor prefix(&r.m_doc);
+  prefix.insertText(QStringLiteral("new\n"));
+  EXPECT_EQ(code().value("start").toInt(), 4);
+  EXPECT_TRUE(r.m_hl.fencedCode(0).isEmpty());
+  EXPECT_EQ(r.m_hl.fencedCode(4), QStringLiteral("first"));
+  r.m_hl.setDocument(&replacement);
+  r.m_hl.rehighlight();
+  EXPECT_TRUE(r.m_hl.fencedCode(4).isEmpty());
+  EXPECT_EQ(code().value("language").toString(), QStringLiteral("cpp"));
+  EXPECT_EQ(r.m_hl.fencedCode(0), QStringLiteral("next"));
+}
+
 TEST(MdHighlighterLive, ViewportDecorationsSlicesLargeNotesAndIncludesMatchedTables) {
   const QString small = QStringLiteral("# Title\n\n- one\n- [x] two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
   Rich smallRich(small);
@@ -1150,6 +1404,39 @@ TEST(MdHighlighterLive, AtomicRevealJumpAndSameLineStepAvoidFullRehighlight) {
   cursor.insertText(QStringLiteral("z"));
   QCoreApplication::processEvents();
   EXPECT_LE(hl.calls, 3);
+}
+
+TEST(MdHighlighterRich, RecoloringLongTextRetainsSelectionAndTheNativeEditStack) {
+  const QString body = QStringLiteral("- A **bold** entry\n").repeated(500);
+  Rich r(body);
+  QTextCursor edit(&r.m_doc);
+  edit.movePosition(QTextCursor::End);
+  edit.insertText(QStringLiteral("tail"));
+  QTextCursor selection(&r.m_doc);
+  selection.setPosition(6);
+  selection.setPosition(10, QTextCursor::KeepAnchor);
+  ASSERT_EQ(selection.selectedText(), QStringLiteral("bold"));
+  const int undo = r.m_doc.availableUndoSteps();
+
+  r.m_hl.setLivePreview(false);
+  r.m_hl.setLivePreview(true);
+  r.m_hl.setHeadingScale(1.7);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+  EXPECT_TRUE(r.m_doc.isLayoutEnabled());
+  r.m_doc.setLayoutEnabled(false);
+  r.m_hl.rehighlight();
+  EXPECT_FALSE(r.m_doc.isLayoutEnabled());
+  r.m_doc.setLayoutEnabled(true);
+#endif
+  r.settle();
+  EXPECT_EQ(selection.selectedText(), QStringLiteral("bold"));
+  EXPECT_EQ(r.m_doc.availableUndoSteps(), undo);
+  EXPECT_EQ(r.m_doc.toPlainText(), body + QStringLiteral("tail"));
+  r.m_doc.undo();
+  EXPECT_EQ(r.m_doc.toPlainText(), body);
+  r.m_hl.rehighlight();
+  r.m_doc.redo();
+  EXPECT_EQ(r.m_doc.toPlainText(), body + QStringLiteral("tail"));
 }
 
 TEST(MdHighlighterRich, MegaDocumentFormatsCaretWindowImmediatelyAndCompletesCleanly) {

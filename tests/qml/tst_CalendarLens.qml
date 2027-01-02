@@ -95,6 +95,64 @@ TestCase {
         compare(timer.running, false);
     }
 
+    function test_only_the_grid_in_use_follows_dates_and_filters() {
+        const lens = makeLens("day");
+        const grid = lens.calendarView;
+        const dayRows = grid.days;
+        lens.zoom = "month";
+        const month = lens.calendarView;
+        verify(month && month !== grid);
+        const later = new Date(2031, 5, 18);
+        AppController.selectedDate = later;
+        lens.searchText = "api";
+        lens.showArchived = true;
+        verify(sameDay(month.anchorDate, later));
+        compare(month.searchText, "api");
+        compare(grid.zoom, "day");
+        compare(grid.searchText, "");
+        verify(grid.days === dayRows, "the hidden day never expanded to a week");
+
+        const monthRows = month.cells;
+        const next = new Date(2031, 5, 19);
+        AppController.selectedDate = next;
+        verify(sameDay(month.anchorDate, next));
+        verify(month.cells === monthRows, "moving within a month reuses its cells");
+        AppController.selectedDate = later;
+        lens.zoom = "week";
+        compare(lens.calendarView, grid);
+        verify(grid.days.some(d => sameDay(d.date, later)));
+        compare(grid.searchText, "api");
+        verify(grid.showArchived);
+        const spans = grid.spans;
+        const eventDays = grid.eventDays;
+        const weekRows = grid.days;
+        AppController.selectedDate = next;
+        verify(sameDay(grid.anchorDate, next));
+        verify(grid.spans === spans, "moving within a week skips occurrence expansion");
+        verify(grid.eventDays === eventDays, "moving within a week keeps its event columns");
+        verify(grid.days === weekRows, "moving within a week reuses its events");
+        AppController.selectedDate = tc.wed;
+        verify(grid.spans !== spans, "moving to a different week expands the new range");
+        lens.searchText = "";
+        verify(grid.days.some(d => sameDay(d.date, tc.wed)));
+        verify(month.cells === monthRows);
+        compare(month.searchText, "api");
+
+        lens.activeView = false;
+        const previous = grid.days;
+        AppController.selectedDate = AppController.today;
+        lens.zoom = "month";
+        lens.showArchived = false;
+        verify(grid.days === previous);
+        verify(month.cells === monthRows);
+        lens.activeView = true;
+        compare(lens.calendarView, month);
+        verify(sameDay(month.anchorDate, AppController.today));
+        verify(month.cells.some(c => sameDay(c.date, AppController.today)));
+        compare(month.searchText, "");
+        verify(!month.showArchived);
+    }
+
     function test_the_zoom_is_one_grid_at_one_or_seven_days() {
         const lens = makeLens("day");
         compare(lens.calendarView.days.length, 1, "the day zoom is the selected day alone");
@@ -370,12 +428,32 @@ TestCase {
         keyClick(Qt.Key_Escape);
         compare(filter.text, "");
         const grid = lens.calendarView;
+        verify(!findChild(grid, "week-slot-menu"));
         grid.openSlotMenu(tc.wed, 14);
         const menu = findChild(grid, "week-slot-menu");
-        menu.close();
+        verify(!!menu);
+        tryCompare(menu, "opened", true);
+        verify(!findChild(grid, "week-slot-menu-undated-list"));
+        const choose = findChild(menu, "week-slot-menu-undated");
+        verify(choose && choose.enabled);
+        choose.click();
+        tryVerify(() => !!findChild(grid, "week-slot-menu-undated-list"));
         const picker = findChild(grid, "week-slot-menu-undated-list");
-        picker.chooseAt(grid.menuSlot);
         tryCompare(picker, "opened", true);
+        verify(grid.cardMenuOpen);
+        const search = findChild(picker, "work-item-filter");
+        tryVerify(() => search.activeFocus);
+        search.text = "CAL-OPEN-no-such-task";
+        picker.filterNow();
+        compare(picker.result.rows.length, 0);
+        picker.close();
+        tryVerify(() => !grid.cardMenuOpen && !picker.visible);
+        grid.openSlotMenu(tc.wed, 14);
+        tryCompare(menu, "opened", true);
+        verify(choose.enabled, "a previous empty search must not disable the next opening");
+        choose.click();
+        tryCompare(picker, "opened", true);
+        compare(search.text, "");
         verify(!picker.result.rows.some(t => t.id === "CAL-DATED"));
         const target = picker.result.rows.findIndex(t => t.id === "CAL-OPEN-15");
         verify(target >= 0);
@@ -472,6 +550,42 @@ TestCase {
         compare(more._extra, mv.cells[idx].tasks.length + mv.cells[idx].events.length - 3);
     }
 
+    function test_meeting_menu_waits_for_a_live_occurrence() {
+        const lens = makeLens("month");
+        const grid = lens.calendarView;
+        const actions = grid.meetingMenu;
+        const ev = AppController.newEventDraft(10, tc.wed);
+        ev.title = "Month menu";
+        AppController.saveEvent(ev);
+        try {
+            const key = { key: Qt.Key_Shift, modifiers: Qt.ShiftModifier, text: "", nativeScanCode: 0,
+                          isAutoRepeat: false, accepted: false };
+            actions.handleKey(key, ev.id, tc.wed, grid);
+            verify(!key.accepted);
+            key.key = Qt.Key_Menu;
+            key.isAutoRepeat = true;
+            actions.handleKey(key, ev.id, tc.wed, grid);
+            verify(key.accepted);
+            lens.activeView = false;
+            verify(!actions.showFor(ev.id, tc.wed));
+            compare(actions.popup, null);
+            lens.activeView = true;
+            verify(actions.showFor(ev.id, tc.wed));
+            const menu = actions.popup;
+            tryCompare(menu, "opened", true);
+            verify(grid.cardMenuOpen);
+            const pending = menu.target;
+            lens.activeView = false;
+            tryCompare(menu, "visible", false);
+            compare(menu.target, null);
+            verify(!grid.cardMenuOpen);
+            menu.removeEvent(pending, false);
+            compare(AppController.eventById(ev.id).id, ev.id);
+        } finally {
+            AppController.deleteEvent(ev.id);
+        }
+    }
+
     function test_duration_choices_are_anchored_and_return_to_the_same_action_data() {
         return [{ tag: "animated", reducedMotion: false }, { tag: "instant", reducedMotion: true }];
     }
@@ -486,15 +600,17 @@ TestCase {
         ev.title = "Duration from the keyboard";
         ev.end = 10.75;
         AppController.saveEvent(ev);
-        const menu = grid.meetingMenu;
-        const choices = menu.lengthsMenu;
+        const actions = grid.meetingMenu;
         try {
             const anchor = createTemporaryQmlObject('import QtQuick; Item { x: 360; y: 120; width: 30; height: 24 }', grid);
             // Loader.item exists before the header and day grid have been laid out.
             // An instant popup can open on an 18 x 0 grid, before its anchor is on screen.
             tryVerify(() => grid.width >= anchor.x + anchor.width && grid.height >= anchor.y + anchor.height,
                       2000, "the anchor must be inside the day grid");
-            verify(menu.showFor(ev.id, null, anchor));
+            compare(actions.popup, null);
+            verify(actions.showFor(ev.id, null, anchor));
+            const menu = actions.popup;
+            const choices = menu.lengthsMenu;
             tryCompare(menu, "opened", true);
             const origin = findChild(menu, "week-event-menu-length");
             let index = 0;
@@ -525,7 +641,7 @@ TestCase {
             tryVerify(() => !choices.visible && !menu.visible);
             compare(AppController.eventById(ev.id).end, 10.75);
         } finally {
-            menu.invalidate();
+            if (actions.popup) actions.popup.invalidate();
             AppController.deleteEvent(ev.id);
         }
     }
@@ -549,8 +665,10 @@ TestCase {
             let opens = [];
             tryVerify(() => (opens = grid.flatEvents.filter(e => e.id === ev.id)).length === 1, 2000, "the meeting is on the grid");
             findChild(grid, "week-slot-menu").close();
-            const menu = grid.meetingMenu;
-            verify(menu.showFor(ev.id, opens[0].occ.occurrenceDate));
+            const actions = grid.meetingMenu;
+            compare(actions.popup, null, "an empty slot does not build the meeting menu");
+            verify(actions.showFor(ev.id, opens[0].occ.occurrenceDate));
+            const menu = actions.popup;
             compare(menu.occurrence.id, ev.id);
             verify(!menu.series, "a single meeting is not a series");
             const pending = menu.target;
@@ -562,7 +680,8 @@ TestCase {
             compare(AppController.eventById(ev.id).id, ev.id);
             tryCompare(menu, "visible", false);
             // Duplicate: one more meeting with the same title and time.
-            verify(menu.showFor(ev.id, tc.wed));
+            verify(actions.showFor(ev.id, tc.wed));
+            compare(actions.popup, menu);
             menu.duplicate(menu.target);
             menu.close();
             const same = AppController.eventOccurrences(tc.wed, tc.wed).filter(e => e.title === "menu probe");

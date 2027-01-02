@@ -103,7 +103,9 @@ bool AppController::trayAvailable() const {
 }
 
 void AppController::refreshTray() {
-  if(!m_notifier) {
+  // Notification delivery is independent of whether the desktop has
+  // a tray. Do not expand a day's calendar for a menu nobody can open.
+  if(!trayAvailable()) {
     return;
   }
   QString tip;
@@ -152,16 +154,23 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
     const QDate today = now.date();
     const double h = now.time().hour() + (now.time().minute() / 60.0);
     double best = 25;
-    for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), today, today)) {
-      if(heap::cal::isMeeting(e) && e.date == today && e.end > h && e.start < best) {
+    const auto occurrences = heap::cal::expandEvents(m_events.items(), today, today);
+    const CalEvent* meeting = nullptr;
+    for(const auto& occurrence : occurrences) {
+      const auto& e = occurrence.event;
+      if(e.date == today && e.end > h && e.start < best && heap::cal::isMeeting(e)) {
         best = e.start;
-        const QString label = heap::text::formatTime(heap::cal::hourToTime(e.start), twelveHourClock()) + QStringLiteral(" · ") +
-                              (e.title.trimmed().isEmpty() ? tr_("event.newDefault") : e.title.simplified());
-        next = tr_(e.start <= h ? "tray.ongoing" : "tray.next").arg(label);
-        const auto day = e.originalDate.isValid() ? e.originalDate : e.date;
-        const QJsonArray target{m_activeProfileId, e.id, day.toString(Qt::ISODate)};
-        meetingAction = QStringLiteral("next:") + QString::fromUtf8(QJsonDocument(target).toJson(QJsonDocument::Compact));
+        meeting = &e;
       }
+    }
+    if(meeting) {
+      const auto& e = *meeting;
+      const QString label = heap::text::formatTime(heap::cal::hourToTime(e.start), twelveHourClock()) + QStringLiteral(" · ") +
+                            (e.title.trimmed().isEmpty() ? tr_("event.newDefault") : e.title.simplified());
+      next = tr_(e.start <= h ? "tray.ongoing" : "tray.next").arg(label);
+      const auto day = e.originalDate.isValid() ? e.originalDate : e.date;
+      const QJsonArray target{m_activeProfileId, e.id, day.toString(Qt::ISODate)};
+      meetingAction = QStringLiteral("next:") + QString::fromUtf8(QJsonDocument(target).toJson(QJsonDocument::Compact));
     }
   }
   if(!timer.isEmpty() || !next.isEmpty()) {
@@ -261,18 +270,25 @@ namespace {
 QString alarmKey(const QString& eventId, const QDate& sourceDate) {
   return sourceDate.toString(Qt::ISODate) + QLatin1Char('/') + eventId;
 }
+
+int subscriptionAlarm(const QJsonObject& reads, const CalEvent& event, const QDate& sourceDate) {
+  const auto source = heap::cal::subscriptionOfEventId(event.id);
+  if(source.isEmpty()) {
+    return CalEvent::kReminderDefault;
+  }
+  const auto alarms = reads.value(source).toObject().value("alarms").toObject();
+  if(alarms.isEmpty()) {
+    return CalEvent::kReminderDefault;
+  }
+  const auto& address = event.masterId.isEmpty() ? event.id : event.masterId;
+  const auto date = event.masterId.isEmpty() && event.rrule.isEmpty() ? QDate() : sourceDate;
+  return alarms.value(alarmKey(address, date)).toInt(CalEvent::kReminderDefault);
+}
 }  // namespace
 
 int AppController::localCalendarAlarm(const QString& eventId, const QDate& sourceDate) const {
   const int row = m_events.indexOfId(eventId);
-  if(row < 0 || !isSubscriptionEvent(eventId)) {
-    return CalEvent::kReminderDefault;
-  }
-  const auto& stored = m_events.items().at(row);
-  const auto address = stored.masterId.isEmpty() ? eventId : stored.masterId;
-  const auto date = stored.masterId.isEmpty() && stored.rrule.isEmpty() ? QDate() : sourceDate;
-  const auto snapshot = m_calendarReads.value(heap::cal::subscriptionOfEventId(eventId)).toObject();
-  return snapshot.value("alarms").toObject().value(alarmKey(address, date)).toInt(CalEvent::kReminderDefault);
+  return row < 0 ? CalEvent::kReminderDefault : subscriptionAlarm(m_calendarReads, m_events.items().at(row), sourceDate);
 }
 
 bool AppController::setLocalCalendarAlarm(const QString& eventId, const QDate& sourceDate, int minutes) {
@@ -312,10 +328,9 @@ QVector<CalEvent> AppController::reminderOccurrences(const QDate& day) const {
   auto rows = heap::cal::expandedEvents(m_events.items(), day.addDays(-1), day.addDays(1));
   if(!m_calendarReads.isEmpty()) {
     for(auto& row : rows) {
-      if(!heap::cal::isSubscriptionEventId(row.id)) {
-        continue;
-      }
-      const int local = localCalendarAlarm(row.id, row.originalDate);
+      // Expanded instances already carry the master's ID and source day.
+      // Avoid scanning all stored events again for every occurrence.
+      const int local = subscriptionAlarm(m_calendarReads, row, row.originalDate);
       if(local != CalEvent::kReminderDefault) {
         row.reminderMinutes = local;
       }

@@ -464,17 +464,27 @@ QVariantAnimation* ScrollFeel::animation(QQuickItem* flick, bool horizontal) {
 }
 
 void ScrollFeel::scrollTo(QQuickItem* flick, bool horizontal, double target, bool animate) {
-  QVariantAnimation* anim = animation(flick, horizontal);
   const char* prop = horizontal ? "contentX" : "contentY";
-  anim->stop();
   if(!animate) {
+    if(auto* active = (horizontal ? anim_x_ : anim_y_).value(flick)) {
+      active->stop();
+    }
     flick->setProperty(prop, target);
     return;
   }
+  QVariantAnimation* anim = animation(flick, horizontal);
+  const bool fromRest = anim->state() != QAbstractAnimation::Running;
+  anim->stop();
   anim->setStartValue(num(flick, prop));
   anim->setEndValue(target);
   anim->setDuration(duration_);
   anim->start();
+  // Starting at time zero redraws the old position until the next tick.
+  // Show half a frame of the same curve now. A burst only retargets the
+  // running glide, without taking this extra step for every queued event.
+  if(fromRest) {
+    anim->setCurrentTime(std::min(kFrameMs / 2, duration_));
+  }
 }
 
 bool ScrollFeel::startAutoscroll(QQuickWindow* window, QPointF scene_pos) {
@@ -522,7 +532,7 @@ bool ScrollFeel::startAutoscroll(QQuickWindow* window, QPointF scene_pos) {
     } else {
       delete made;
       if(component.isError()) {
-        qWarning() << "AutoScrollMarker:" << component.errors();
+        qWarning("scroll.marker-error");
       }
     }
   }

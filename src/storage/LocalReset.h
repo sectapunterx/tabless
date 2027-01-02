@@ -25,10 +25,9 @@ inline QString interruptedReset(const QString& root) {
 }
 
 inline QString interruptedResetMessage(const QString& root) {
-  const auto pending = interruptedReset(root);
-  return pending.isEmpty() ? QString()
-                           : QStringLiteral("tabless: reset interrupted, check the data folder before continuing: %1\n")
-                                 .arg(QDir::toNativeSeparators(pending));
+  return interruptedReset(root).isEmpty()
+             ? QString()
+             : QStringLiteral("tabless: reset interrupted. Check .tabless-reset-* in the data folder before continuing.\n");
 }
 
 // The desktop confirms the exact in-memory review. It destroys the QML engine

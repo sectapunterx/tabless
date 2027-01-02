@@ -153,6 +153,7 @@
 #include <QTextBoundaryFinder>
 #include <QThread>
 #include <QTime>
+#include <queue>
 #include <QUrl>
 #include <QUuid>
 #include <QWindow>
@@ -326,7 +327,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"dur.m", {"%1 min", "%1 мин"}},
       {"task.fromTemplate", {"Created a task from the “%1” template", "Задача создана по шаблону «%1»"}},
       {"recovery.saved", {"Recovery log saved", "Журнал восстановления сохранён"}},
-      {"recovery.empty", {"No recovery log to export", "Журнал восстановления пуст"}},
+      {"recovery.empty", {"No recovery data or the file could not be saved", "Нет данных о восстановлении или не удалось сохранить файл"}},
       {"update.checking", {"Checking for updates…", "Проверка обновлений…"}},
       {"update.downloading", {"Downloading %1…", "Скачивание %1…"}},
       {"update.verifying", {"Checking the SHA-256 checksum…", "Проверка контрольной суммы SHA-256…"}},
@@ -1804,7 +1805,7 @@ AppController::AppController(QObject* parent) :
   {
     QString why;
     if(m_storageState == QLatin1String("ok") && !heap::storage::probeWritableDir(heap::paths::dataDir(), &why)) {
-      qWarning("data directory is not writable: %s", qUtf8Printable(why));
+      qWarning("storage.unwritable");
       setStorageStateT(QStringLiteral("writeFailed"), {{QStringLiteral("storage.dirUnwritable"), {why}}});
     }
   }
@@ -1934,8 +1935,8 @@ AppController::AppController(QObject* parent) :
     m_updateStatusArg.clear();
     emit updateStatusChanged();
   });
-  connect(m_updater.get(), &heap::update::Updater::checkFailed, this, [this](int kind, const QString& error) {
-    qWarning() << "update check failed:" << kind << error;
+  connect(m_updater.get(), &heap::update::Updater::checkFailed, this, [this](int kind, const QString&) {
+    qWarning("update.check-failed");
     m_updatePhase.clear();
     m_availableVersion.clear();
     m_latestReleaseUrl.clear();
@@ -1974,8 +1975,8 @@ AppController::AppController(QObject* parent) :
     setUpdatePhase(QStringLiteral("ready"), QStringLiteral("update.verified"), version);
     emit updateReadyToInstall(version, sha);
   });
-  connect(m_updater.get(), &heap::update::Updater::downloadFailed, this, [this](int kind, const QString& error) {
-    qWarning() << "update download failed:" << kind << error;
+  connect(m_updater.get(), &heap::update::Updater::downloadFailed, this, [this](int kind, const QString&) {
+    qWarning("update.download-failed");
     using heap::update::DownloadFailure;
     if(kind == static_cast<int>(DownloadFailure::ChecksumMismatch)) {
       setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.mismatch"));
@@ -2802,6 +2803,126 @@ struct IncomingNoteLinks {
     return std::ranges::any_of(tasks, [&](const Task& task) {
       return inTask(task, true);
     });
+  }
+};
+
+// Old profiles may contain thousands of "Untitled note" entries. Their
+// Markdown is fixed during migration, but the catalogue changes in order:
+// an ambiguous link may protect the last remaining note with that name.
+struct LegacyTitleLinks {
+  struct Link {
+    QString target;
+    QString author;
+    bool fromNote;
+  };
+
+  QVector<Link> links;
+  QSet<QString> names;
+  QSet<QString> pinned;
+  QSet<QString> watch;
+  bool dirty = true;
+
+  LegacyTitleLinks(const QVector<Note>& notes, const QVector<Task>& tasks, const QVector<DocPage>& pages) {
+    QSet<QString> possible;
+    bool uniqueIds = true;
+    const auto scan = [&](const QString& text, const QString& author, bool fromNote) {
+      if(!text.contains(QLatin1String("[["))) {
+        return;
+      }
+      for(const auto& span : heap::notes::wikiSpans(text)) {
+        // Most wiki links in a working notebook name unrelated notes.
+        // Only keep links which can address an as-yet unnamed one.
+        if(possible.isEmpty()) {
+          QSet<QString> seen;
+          for(const auto& n : notes) {
+            if(n.id.isEmpty() || seen.contains(n.id)) {
+              uniqueIds = false;
+            }
+            seen.insert(n.id);
+            if(isPlaceholderNoteTitle(n.title)) {
+              possible.insert(heap::notes::detail::normalise(n.title));
+              possible.insert(heap::notes::detail::normalise(QStringLiteral("id:") + n.id));
+              if(!n.folder.isEmpty()) {
+                possible.insert(heap::notes::detail::normalise(n.folder + QLatin1Char('/') + n.title));
+              }
+            }
+          }
+        }
+        const auto target = text.mid(span.start, span.length);
+        const auto splits = heap::notes::detail::nameSplits(target);
+        if(uniqueIds && std::ranges::none_of(splits, [&](const auto& split) {
+             return possible.contains(heap::notes::detail::normalise(split.name));
+           })) {
+          continue;
+        }
+        links.append({target, author, fromNote});
+        for(const auto& split : splits) {
+          names.insert(heap::notes::detail::normalise(split.name));
+        }
+      }
+    };
+    for(const auto& n : notes) {
+      scan(n.body, n.id, true);
+    }
+    for(const auto& page : pages) {
+      scan(page.body, {}, false);
+    }
+    for(const auto& task : tasks) {
+      scan(task.desc, {}, false);
+      scan(task.local.notes, {}, false);
+    }
+  }
+
+  void resolve(const QVector<Note>& notes) {
+    dirty = false;
+    pinned.clear();
+    watch.clear();
+    const heap::notes::BacklinkIndex index(notes);
+    auto first = index.byId;
+    if(first.size() != notes.size()) {
+      // backlinksTo reads the first title even in a malformed legacy
+      // catalogue. Link resolution itself still uses the original index.
+      for(int i = static_cast<int>(notes.size()) - 1; i >= 0; --i) {
+        first.insert(notes.at(i).id, i);
+      }
+    }
+    for(const auto& link : std::as_const(links)) {
+      const auto target = heap::notes::resolveLink(link.target, notes, link.author, &index);
+      if(target.kind == heap::notes::LinkTarget::Ambiguous) {
+        // Two unchanged top candidates suffice to keep a link ambiguous.
+        // Prefer the last two because migration proceeds in catalogue order.
+        watch.insert(target.candidates.constLast());
+        watch.insert(target.candidates.at(target.candidates.size() - 2));
+      }
+      if(first.contains(target.noteId)) {
+        const bool stableId = heap::notes::noteNameOf(link.target) == QStringLiteral("id:") + target.noteId;
+        if(!stableId || first.size() != notes.size()) {
+          watch.insert(target.noteId);
+        }
+        // Match backlinksTo for note authors, and IncomingNoteLinks for
+        // tasks and Docs, whose stable id links survive a title change.
+        if(link.fromNote ? link.author != target.noteId && !notes.at(first.value(target.noteId)).title.trimmed().isEmpty() : !stableId) {
+          pinned.insert(target.noteId);
+        }
+      }
+    }
+  }
+
+  bool mayRename(const QVector<Note>& notes, const Note& note, const QString& title) {
+    if(links.isEmpty()) {
+      return true;
+    }
+    if(dirty) {
+      resolve(notes);
+    }
+    if(pinned.contains(note.id)) {
+      return false;
+    }
+    // A newly introduced literal title can also outrank a previous match
+    // on a heading, alias or a different folder.
+    dirty = watch.contains(note.id) || names.contains(heap::notes::detail::normalise(title)) ||
+            (!note.folder.isEmpty() && names.contains(heap::notes::detail::normalise(note.folder + QLatin1Char('/') + title)));
+    return true;
   }
 };
 
@@ -3982,30 +4103,7 @@ void AppController::completionSoundOnMove_(const QString& fromStatus, const QStr
   playSound_(static_cast<int>(heap::platform::SoundCue::Done));
 }
 
-void AppController::meetingChimesAt(const QDateTime& now) {
-  if(s_headless) {
-    return;
-  }
-  const QVariantMap s = settingsMap();
-  const heap::platform::SoundSettings sound = heap::platform::soundSettingsFrom(s);
-  if(!sound.enabled || !sound.meetingChimes) {
-    return;
-  }
-  const QDate today = now.date();
-  QVector<CalEvent> occurrences = reminderOccurrences(today);
-  // The standup is a meeting too, at the time from the settings.
-  const QVariantMap notif = s.value(QStringLiteral("notifications")).toMap();
-  const QTime standup = heap::cal::clockTime(
-      s.value(QStringLiteral("calendar")).toMap().value(QStringLiteral("standupTime"), QStringLiteral("10:00")).toString());
-  if(notif.value(QStringLiteral("standupReminder"), true).toBool() && isWorkDay(today) && standup.isValid()) {
-    CalEvent st;
-    st.id = QStringLiteral("standup");
-    st.type = QStringLiteral("standup");
-    st.date = today;
-    st.start = standup.hour() + (standup.minute() / 60.0);
-    st.end = st.start + 0.25;
-    occurrences.append(st);
-  }
+void AppController::meetingChimesAt(const QDateTime& now, const QVector<CalEvent>& occurrences, const QList<int>& chimeMinutes) {
   // What the user snoozed stays quiet until the snooze brings the
   // notification back — and that brings no chime either.
   QSet<QString> snoozed;
@@ -4016,7 +4114,7 @@ void AppController::meetingChimesAt(const QDateTime& now) {
       snoozed.insert(meeting.start.isValid() ? heap::cal::meetingReminderKey(meeting.id, meeting.start) : ref);
     }
   }
-  const QVector<heap::cal::DueChime> due = heap::cal::dueMeetingChimes(occurrences, now, sound.chimeMinutes, sentReminderKeys(), snoozed);
+  const QVector<heap::cal::DueChime> due = heap::cal::dueMeetingChimes(occurrences, now, chimeMinutes, sentReminderKeys(), snoozed);
   if(due.isEmpty()) {
     return;
   }
@@ -5048,7 +5146,7 @@ void AppController::onTaskPushed(const QString& providerId,
     }
   }
   if(!ok) {
-    qWarning() << providerId << "push failed for" << externalId << ":" << error;
+    qWarning("tracker.push-failed");
     const QString message = tr_("sync.pushFailed").arg(externalKeyOf(t), providerReason(error));
     logEvent(QStringLiteral("error"), message, {t.id});
     emit trackerPushFailed(t.id, message);
@@ -7108,7 +7206,7 @@ QVariantList AppController::eventOccurrences(const QDate& from, const QDate& to)
   QDate covered;
   const QVector<heap::cal::Occurrence> occurrences = heap::cal::expandEvents(m_events.items(), from, to, &covered);
   if(covered.isValid() && covered < to) {
-    qWarning() << "eventOccurrences: range" << from << "…" << to << "cut short at" << covered;
+    qWarning("calendar.range-limited");
   }
   for(const heap::cal::Occurrence& o : occurrences) {
     QVariantMap m = occurrenceToVariant(o.event);
@@ -7162,7 +7260,7 @@ QVariantMap blockToVariant(const heap::plan::Block& b) {
           {"dayNo", b.dayNo},
           {"dayCount", b.dayCount},
           {"busy", b.busy},
-          {"overlapsWith", b.overlapsWith}};
+          {"conflict", b.conflict}};
 }
 
 // Meetings from every profile that touch `date`: the day before too, for one
@@ -7225,13 +7323,12 @@ void AppController::doNotDisturbFor(int minutes, const QDateTime& now) {
   setAppSettingsJson(QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(s)).toJson(QJsonDocument::Compact)));
 }
 
-QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const {
-  QVariantMap out;
-  const QDateTime now = QDateTime::currentDateTime();
-  const QVector<heap::plan::EventIn> events = dayEvents(m_events.items(), date, m_activeProfileId);
+namespace {
 
-  // The tasks: this profile's, or every profile's with its name.
-  struct Src {
+// The picker and Today must agree on reservations. Only the full view needs
+// the other lists (in progress, deadlines, unfinished work) and their labels.
+struct TodayRows {
+  struct Source {
     const Task* task;
     QString profileName;
     bool own;
@@ -7240,58 +7337,84 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     bool waiting;
   };
 
-  QVector<Src> all;
-  all.reserve(m_tasks.items().size());
+  QVector<Source> all;
+  QHash<QString, QString> colors;
+};
+
+QVector<heap::plan::TaskIn> dayReservations(const QDate& date,
+                                            const QVector<Task>& activeTasks,
+                                            const QVariantList& activeStatuses,
+                                            const QString& activeProfile,
+                                            const QVector<Profile>& profiles,
+                                            bool allProfiles,
+                                            int fallbackMinutes,
+                                            TodayRows* rows = nullptr) {
+  QVector<heap::plan::TaskIn> timed;
+  if(rows) {
+    rows->all.reserve(activeTasks.size());
+  }
   const auto appendProfile = [&](const QVector<Task>& tasks, const QVariantList& statuses, const QString& name, const QString& id) {
-    const auto stages = heap::board::columnStages(statuses);
+    const auto stages = rows ? heap::board::columnStages(statuses) : QHash<QString, heap::board::ColumnStage>{};
     std::optional<QSet<QString>> blocked;
     for(const Task& t : tasks) {
-      const auto stage = heap::board::stageFor(stages, t.status);
-      if(stage.doing && !blocked) {
-        blocked = heap::query::openlyBlockedIds(tasks, [&](const Task& item) {
-          return heap::board::stageFor(stages, item.status).category == QLatin1String("done");
-        });
+      if(rows) {
+        const auto stage = heap::board::stageFor(stages, t.status);
+        if(stage.doing && !blocked) {
+          blocked = heap::query::openlyBlockedIds(tasks, [&](const Task& item) {
+            return heap::board::stageFor(stages, item.status).category == QLatin1String("done");
+          });
+        }
+        const bool waiting = stage.doing && (t.someday || stage.category == QLatin1String("blocked") || blocked->contains(t.id));
+        rows->all.append({&t, name, id.isEmpty(), id, stage, waiting});
       }
-      const bool waiting = stage.doing && (t.someday || stage.category == QLatin1String("blocked") || blocked->contains(t.id));
-      all.append({&t, name, id.isEmpty(), id, stage, waiting});
-    }
-  };
-  appendProfile(m_tasks.items(), m_statuses, {}, {});
-  QHash<QString, QString> colorOf;
-  if(allProfiles) {
-    for(const Profile& p : m_profiles) {
-      if(p.id == m_activeProfileId) {
+      if(t.archived || !t.scheduledHasTime) {
         continue;
       }
-      colorOf.insert(p.id, p.color);
+      const auto scheduled = heap::local::displayScheduledAt(t);
+      if(scheduled.date() != date) {
+        continue;
+      }
+      heap::plan::TaskIn in;
+      in.id = t.id;
+      in.profileId = id;
+      in.scheduledAt = scheduled;
+      const int minutes = heap::integrations::planMinutes(t);
+      in.minutes = minutes > 0 ? minutes : fallbackMinutes;
+      if(rows) {
+        in.ticketKey = displayTicketKey(t);
+        in.title = t.title;
+        in.status = t.status;
+        in.category = rows->all.constLast().stage.category;
+        in.profileName = name;
+      }
+      timed.append(std::move(in));
+    }
+  };
+  appendProfile(activeTasks, activeStatuses, {}, {});
+  if(allProfiles) {
+    for(const Profile& p : profiles) {
+      if(p.id == activeProfile) {
+        continue;
+      }
+      if(rows) {
+        rows->colors.insert(p.id, p.color);
+      }
       appendProfile(p.tasks, p.statuses, p.name, p.id);
     }
   }
+  return timed;
+}
 
-  // Every profile's block is as long as its own profile draws it: its
-  // estimate, else the focus block length (F1-new-11). Another profile's
-  // used to fall back to a flat hour.
-  const int noEstimateMin = taskBlockMinutes(QString());
-  QVector<heap::plan::TaskIn> timed;
-  for(const Src& s : std::as_const(all)) {
-    const Task& t = *s.task;
-    const auto scheduled = heap::local::displayScheduledAt(t);
-    if(t.archived || !t.scheduledHasTime || scheduled.date() != date) {
-      continue;
-    }
-    heap::plan::TaskIn in;
-    in.id = t.id;
-    in.ticketKey = displayTicketKey(t);
-    in.title = t.title;
-    in.status = t.status;
-    in.category = s.stage.category;
-    in.scheduledAt = scheduled;
-    in.minutes = heap::integrations::planMinutes(t) > 0 ? heap::integrations::planMinutes(t) : noEstimateMin;
-    in.profileName = s.profileName;
-    in.profileId = s.profileId;
-    timed.append(in);
-  }
+}  // namespace
 
+QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const {
+  QVariantMap out;
+  const QDateTime now = QDateTime::currentDateTime();
+  const auto events = dayEvents(m_events.items(), date, m_activeProfileId);
+  TodayRows rows;
+  const auto timed =
+      dayReservations(date, m_tasks.items(), m_statuses, m_activeProfileId, m_profiles, allProfiles, taskBlockMinutes({}), &rows);
+  const auto& colorOf = rows.colors;
   const heap::plan::Day day = heap::plan::buildDay(date, now, events, timed, m_workdayStart, m_workdayEnd, isWorkDay(date), lunchSpan());
   out["date"] = day.date;
   out["workday"] = day.workday;
@@ -7309,16 +7432,34 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   QVariantList blocks;
   // Who a task waits on (R3-002): the day row and the deadline line say it.
   QHash<QString, QString> waitingName;
-  for(const WaitingOn& w : m_waitingOn) {
-    const int row = m_people.indexOfId(w.personId);
-    if(row >= 0) {
-      waitingName.insert(w.taskId, m_people.items().at(row).name);
+  if(!m_waitingOn.isEmpty()) {
+    // Index just the requested people. Keep indexOfId's first match even
+    // in an old profile with duplicate ids, then replay links in order.
+    QHash<QString, const Person*> requested;
+    for(const WaitingOn& w : m_waitingOn) {
+      requested.insert(w.personId, nullptr);
+    }
+    qsizetype left = requested.size();
+    for(const Person& person : m_people.items()) {
+      auto it = requested.find(person.id);
+      if(it != requested.end() && !it.value()) {
+        it.value() = &person;
+        if(--left == 0) {
+          break;
+        }
+      }
+    }
+    for(const WaitingOn& w : m_waitingOn) {
+      if(const auto* person = requested.value(w.personId)) {
+        waitingName.insert(w.taskId, person->name);
+      }
     }
   }
   int meetings = static_cast<int>(day.allDay.size());
   int planned = 0;
   for(const heap::plan::Block& b : day.blocks) {
     QVariantMap bm = blockToVariant(b);
+    bm["blockIndex"] = static_cast<int>(blocks.size());
     if(!b.profileId.isEmpty()) {
       bm["profileColor"] = colorOf.value(b.profileId);
     }
@@ -7353,7 +7494,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   const int horizon = deadlineHorizon();
   int dueToday = 0;
   int undated = 0;
-  for(const Src& s : std::as_const(all)) {
+  for(const auto& s : std::as_const(rows.all)) {
     const Task& t = *s.task;
     const auto& cat = s.stage.category;
     if(t.archived || cat == QLatin1String("done")) {
@@ -9137,7 +9278,7 @@ bool AppController::refuseSubscriptionEdit(const QString& id, const QString& mas
 }
 
 void AppController::applyCalendarSubscriptions() {
-  const heap::frame::Span span("applyCalendarSubscriptions");
+  const heap::frame::Span span(heap::trace::Step::CalendarApply);
   const QVariantList list = calendarSubscriptionSettings();
   if(m_calTimer) {
     if(list.isEmpty()) {
@@ -9500,7 +9641,7 @@ bool AppController::exportIcsToFile(const QUrl& fileUrl, const QVariantMap& opti
   const QString doc = heap::cal::toIcs(selected, QTimeZone::systemTimeZone(), QDateTime::currentDateTimeUtc(), icsUidDomain());
   QSaveFile f(path);
   if(!f.open(QIODevice::WriteOnly)) {
-    qWarning("todocpp: cannot open %s for writing: %s", qUtf8Printable(path), qUtf8Printable(f.errorString()));
+    qWarning("calendar.export-failed");
     return false;
   }
   const QByteArray bytes = doc.toUtf8();
@@ -10397,13 +10538,18 @@ QVariantMap AppController::todaySlotChoices(
   // before rounding the actual start up so a block never starts in the past.
   const int first = qMax(qRound(start * 60), static_cast<int>(std::ceil(earliest * 60)));
   const int last = static_cast<int>(std::floor(end * 60 + 1e-8));
-  if(last <= first) {
+  if(last <= first || !isWorkDay(date)) {
     return {};
   }
-  const auto gaps = todayData(date, allProfiles).value("free").toList();
-  if(std::none_of(gaps.cbegin(), gaps.cend(), [&](const QVariant& value) {
-       const auto gap = value.toMap();
-       return first >= gap.value("start").toDouble() * 60 - 1e-8 && last <= gap.value("end").toDouble() * 60 + 1e-8;
+  const auto& tasks = m_tasks.items();
+  const int fallback = taskBlockMinutes({});
+  const auto timed = dayReservations(date, tasks, m_statuses, m_activeProfileId, m_profiles, allProfiles, fallback);
+  const auto gaps =
+      heap::plan::buildDay(
+          date, now, dayEvents(m_events.items(), date, m_activeProfileId), timed, m_workdayStart, m_workdayEnd, true, lunchSpan())
+          .free;
+  if(std::none_of(gaps.cbegin(), gaps.cend(), [&](const heap::plan::Gap& gap) {
+       return first >= gap.start * 60 - 1e-8 && last <= gap.end * 60 + 1e-8;
      })) {
     return {};
   }
@@ -10413,24 +10559,29 @@ QVariantMap AppController::todaySlotChoices(
     int total;
     int score;
     int releases;
-    QString priority;
+    heap::plan::WorkLeft work;
   };
 
   QVector<Pick> picks;
-  const auto& tasks = m_tasks.items();
-  const int fallback = taskBlockMinutes(QString());
+  QHash<QString, bool> done;
   const auto dependencies = heap::plan::Dependencies::build(tasks, m_statuses);
   for(int row = 0; row < tasks.size(); ++row) {
     const auto& task = tasks.at(row);
-    if((!requestedId.isEmpty() && task.id != requestedId) ||
+    if((!requestedId.isEmpty() && task.id != requestedId) || task.archived || task.someday || task.scheduledHasTime ||
+       task.scheduledAt.date() > date) {
+      continue;
+    }
+    if(!done.contains(task.status)) {
+      done.insert(task.status, statusCategory(task.status) == QLatin1String("done"));
+    }
+    if(done.value(task.status) ||
        (!contains.isEmpty() && !task.id.contains(contains, Qt::CaseInsensitive) && !task.title.contains(contains, Qt::CaseInsensitive) &&
-        !displayTicketKey(task).contains(contains, Qt::CaseInsensitive)) ||
-       task.archived || task.someday || task.scheduledHasTime || task.scheduledAt.date() > date ||
-       statusCategory(task.status) == QLatin1String("done")) {
+        !displayTicketKey(task).contains(contains, Qt::CaseInsensitive))) {
       continue;
     }
     const auto priority = heap::local::effectivePriority(task);
-    const int estimate = heap::plan::WorkLeft::forTask(task).remaining();
+    const auto work = heap::plan::WorkLeft::forTask(task);
+    const int estimate = work.remaining();
     const int total = estimate > 0 ? estimate : fallback;
     int score = std::min(3, heap::local::priorityRank(priority));
     // Keep an explicit choice possible, but put feasible work first. A
@@ -10446,15 +10597,22 @@ QVariantMap AppController::todaySlotChoices(
     if(!task.scheduledAt.isValid()) {
       score += 4;
     }
-    picks.append({row, total, score, dependencies.releases(task.id), priority});
+    picks.append({row, total, score, dependencies.releases(task.id), work});
   }
-  std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) {
-    return a.score != b.score ? a.score < b.score : a.releases > b.releases;
+  // Only rank the requested page. The source row keeps equally good options
+  // in model order as the page grows or a filtered search is cleared.
+  const auto shown = std::min<qsizetype>(picks.size(), qMax(1, limit));
+  std::partial_sort(picks.begin(), picks.begin() + shown, picks.end(), [](const Pick& a, const Pick& b) {
+    if(a.score != b.score) {
+      return a.score < b.score;
+    }
+    return a.releases != b.releases ? a.releases > b.releases : a.row < b.row;
   });
   QVariantList out;
-  for(const auto& pick : std::as_const(picks)) {
+  out.reserve(shown);
+  for(qsizetype i = 0; i < shown; ++i) {
+    const auto& pick = picks.at(i);
     const auto& task = tasks.at(pick.row);
-    const auto work = heap::plan::WorkLeft::forTask(task);
     const auto blockers = dependencies.before.value(task.id);
     out.append(QVariantMap{{"id", task.id},
                            {"title", task.title},
@@ -10463,19 +10621,16 @@ QVariantMap AppController::todaySlotChoices(
                            {"day", date.toString(Qt::ISODate)},
                            {"first", first},
                            {"last", last},
-                           {"priority", pick.priority},
+                           {"priority", heap::local::effectivePriority(task)},
                            {"planned", task.scheduledAt.toString(Qt::ISODate)},
-                           {"estimate", work.estimate},
-                           {"logged", work.logged},
+                           {"estimate", pick.work.estimate},
+                           {"logged", pick.work.logged},
                            {"waiting", dependencies.waiting(task.id)},
                            {"blockers", blockers},
                            {"firstBlocker", blockers.isEmpty() ? QString() : displayKey(blockers.constFirst())},
                            {"releases", pick.releases},
                            {"total", pick.total},
                            {"minutes", qMin(pick.total, last - first)}});
-    if(out.size() >= qMax(1, limit)) {
-      break;
-    }
   }
   return {{"rows", out}, {"total", picks.size()}, {"more", out.size() < picks.size()}};
 }
@@ -12611,24 +12766,48 @@ QVariantMap AppController::parseDateTime(const QString& input, const QDateTime& 
 }
 
 void AppController::perfMarkShown(const QString& name, QObject* item) const {
-  if(!heap::perf::enabled()) {
+  const heap::trace::Timer timer;
+  const bool toLog = heap::perf::enabled() && (name == QLatin1String("capture") || name == QLatin1String("capture-notes"));
+  if(!timer.active() && !toLog) {
     return;
   }
-  heap::perf::beginIfIdle(name);
+  using heap::trace::Step;
+  static const QHash<QString, Step> steps{{QStringLiteral("capture"), Step::QuickCapture},
+                                          {QStringLiteral("capture-notes"), Step::QuickNote},
+                                          {QStringLiteral("task"), Step::Task},
+                                          {QStringLiteral("paste"), Step::Paste},
+                                          {QStringLiteral("today"), Step::Today},
+                                          {QStringLiteral("board"), Step::Board},
+                                          {QStringLiteral("list"), Step::List},
+                                          {QStringLiteral("day"), Step::Calendar},
+                                          {QStringLiteral("week"), Step::Calendar},
+                                          {QStringLiteral("month"), Step::Calendar},
+                                          {QStringLiteral("notes"), Step::Notes},
+                                          {QStringLiteral("docs"), Step::Docs}};
+  const auto step = steps.value(name, Step::Workspace);
+  if(toLog) {
+    heap::perf::beginIfIdle(name);
+  }
   const auto* quickItem = qobject_cast<QQuickItem*>(item);
   const QQuickWindow* window = quickItem != nullptr ? quickItem->window() : nullptr;
   if(window == nullptr) {
-    heap::perf::end(name);
+    if(toLog) {
+      heap::perf::end(name);
+    }
+    timer.finish(step, heap::trace::Result::Cancelled);
     return;
   }
-  // frameSwapped comes from the render thread under the threaded loop; the
-  // perf log is thread-safe, so the end is stamped right there.
+  // Only the two fixed --perf-log names may cross this boundary as text.
+  // A workspace name can otherwise contain a personal label or an ID.
   QObject::connect(
       window,
       &QQuickWindow::frameSwapped,
       window,
-      [name]() {
-        heap::perf::end(name);
+      [timer, step, perfName = toLog ? name : QString{}]() {
+        timer.finish(step);
+        if(!perfName.isEmpty()) {
+          heap::perf::end(perfName);
+        }
       },
       static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::SingleShotConnection));
 }
@@ -14590,22 +14769,30 @@ QDateTime AppController::latestPublishedAt() const {
   return published.isValid() ? published.toLocalTime() : QDateTime();
 }
 
-void AppController::openLogsFolder() const {
-  QDesktopServices::openUrl(QUrl::fromLocalFile(heap::logging::logDirPath()));
+void AppController::openLogsFolder() {
+  const QString path = heap::logging::logDirPath();
+  if(path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+    emit toast(tr_("settings.about.logsUnavailable"), QStringLiteral("error"));
+  }
 }
 
 QString AppController::issueReportBody() const {
   const auto scrubbed = [](const QString& text) {
     return heap::diag::scrubDiagnostics(text, QDir::homePath(), heap::diag::currentUserName());
   };
-  QString out = QStringLiteral("Diagnostics · Tabless %1 · %2 (%3) · Qt %4")
-                    .arg(appVersion(), QSysInfo::prettyProductName(), QSysInfo::currentCpuArchitecture(), QString::fromLatin1(qVersion()));
+  // OS branding files and application names can contain arbitrary local text.
+  // Report only a platform family fixed at build time.
+  QString out = QStringLiteral("Diagnostics · Tabless %1 · %2 · Qt %3")
+                    .arg(appVersion(), heap::diag::platformFamily(), QString::fromLatin1(qVersion()));
   const auto append = [&](const QString& label, const QString& lines) {
     if(!lines.trimmed().isEmpty()) {
       // Indented Markdown code blocks cannot be closed by pasted fences.
       out += QStringLiteral("\n\n") + label + QStringLiteral("\n\n    ") + QString(lines).replace(QChar('\n'), QStringLiteral("\n    "));
     }
   };
+  if(const auto dropped = heap::logging::droppedMessageCount(); dropped > 0) {
+    out += QStringLiteral("\nDropped diagnostics: %1").arg(dropped);
+  }
   append(QStringLiteral("Log"), heap::diag::tailLines(scrubbed(heap::logging::logTail()), 25, 1500));
   append(QStringLiteral("Recovery log"), heap::diag::tailLines(scrubbed(heap::recovery::tail()), 8, 600));
   return out;
@@ -14794,7 +14981,7 @@ void AppController::finishExitSave(const heap::storage::SaveOutcome& outcome) {
   if(install) {
     QString error;
     if(!m_startInstall || !m_startInstall(error)) {
-      qWarning() << "update install failed:" << error;
+      qWarning("update.install-failed");
       setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.installFailed"), error);
       emit toast(updateStatus(), QStringLiteral("warning"));
       reportExitResult(false);
@@ -15377,13 +15564,153 @@ static heap::ci::Observation reviewObservation(const heap::integrations::Externa
   return o;
 }
 
+namespace {
+
+// A pull only updates rows or appends them. Row numbers stay valid even when
+// the backing vector grows. Nothing in this index survives a pull or a profile
+// switch. Index only addresses that this response could actually touch.
+class TrackerPullIndex {
+ public:
+  TrackerPullIndex(const TaskModel& tasks,
+                   const QString& provider,
+                   const QString& scope,
+                   const QVector<heap::integrations::ExternalTask>& issues) :
+      m_tasks(tasks), m_provider(provider), m_scope(scope) {
+    QSet<QString> urls;
+    QSet<QString> numbers;
+    for(const auto& issue : issues) {
+      if(!issue.url.isEmpty()) {
+        urls.insert(issue.url);
+      }
+      numbers.insert(issue.externalId);
+    }
+    for(int row = 0; row < m_tasks.rowCount(); ++row) {
+      const auto& t = m_tasks.items().at(row);
+      if(!here(t)) {
+        continue;
+      }
+      m_hadCards = true;
+      // Reserve exact URLs for the whole batch. A legacy row with no
+      // recorded project belongs to its URL even if another #5 comes first.
+      if(urls.contains(t.externalUrl)) {
+        m_urls.insert(t.externalUrl, row);
+      } else if(numbers.contains(t.externalId)) {
+        m_numbers.insert(t.externalId, row);
+      }
+    }
+  }
+
+  bool here(const Task& task) const {
+    return task.externalProvider == m_provider && heap::integrations::connections::sameSlot(task.externalMeta.scope, m_scope);
+  }
+
+  bool hadCards() const {
+    return m_hadCards;
+  }
+
+  struct Match {
+    int row = -1;
+    bool ambiguous = false;
+  };
+
+  Match find(const heap::integrations::ExternalTask& issue, QSet<QString>& seenIds) const {
+    Match match;
+    const auto consider = [&](int row) {
+      if(match.row < 0) {
+        match.row = row;
+        return;
+      }
+      // A partial address cannot decide which card owns the update. A
+      // complete pull is not evidence that either card disappeared, either.
+      match.ambiguous = true;
+      seenIds.insert(m_tasks.items().at(match.row).id);
+      seenIds.insert(m_tasks.items().at(row).id);
+    };
+    const auto [firstUrl, endUrl] = m_urls.equal_range(issue.url);
+    if(firstUrl != endUrl) {
+      for(auto it = firstUrl; it != endUrl; ++it) {
+        consider(*it);
+      }
+      return match;
+    }
+    const auto [first, end] = m_numbers.equal_range(issue.externalId);
+    for(auto it = first; it != end; ++it) {
+      const auto& task = m_tasks.items().at(*it);
+      const auto& project = task.externalMeta.project;
+      if(!project.isEmpty() && !issue.project.isEmpty() && project.compare(issue.project, Qt::CaseInsensitive) != 0) {
+        continue;
+      }
+      // Even the project slug and number together can repeat on another site.
+      if(m_fixedUrls && !task.externalUrl.isEmpty() && !issue.url.isEmpty() &&
+         QUrl(task.externalUrl).adjusted(QUrl::StripTrailingSlash) != QUrl(issue.url).adjusted(QUrl::StripTrailingSlash)) {
+        continue;
+      }
+      consider(*it);
+    }
+    return match;
+  }
+
+  double appendRank(const QString& status) {
+    // No rank index for an unchanged pull. Like columnTasks(), include
+    // archived and local rows, negative ranks and ties from legacy profiles.
+    if(m_columns.isEmpty()) {
+      for(int row = 0; row < m_tasks.rowCount(); ++row) {
+        const auto& t = m_tasks.items().at(row);
+        m_columns[t.status].emplace(t.rank, row);
+      }
+    }
+    auto& column = m_columns[status];
+    // A status update keeps its rank but can move the previous maximum
+    // elsewhere. Retire stale entries only when they reach the top.
+    while(!column.empty() && m_tasks.items().at(column.top().second).status != status) {
+      column.pop();
+    }
+    return heap::board::between(column.empty() ? 0.0 : column.top().first, 0.0, !column.empty(), false);
+  }
+
+  // Keep later pages/duplicates in this very response consistent with the
+  // live model. An original URL claim never becomes a number-only candidate.
+  void didUpsert(int row, const Task& before, const Task& task) {
+    const bool added = row < 0;
+    if(added) {
+      row = m_tasks.rowCount() - 1;
+    }
+    if(before.externalUrl != task.externalUrl) {
+      m_urls.remove(before.externalUrl, row);
+      if(!task.externalUrl.isEmpty()) {
+        m_urls.insert(task.externalUrl, row);
+      }
+    }
+    if(added || (before.externalId != task.externalId && m_numbers.remove(before.externalId, row) != 0)) {
+      m_numbers.insert(task.externalId, row);
+    }
+    if(!m_columns.isEmpty() && (added || before.status != task.status)) {
+      m_columns[task.status].emplace(task.rank, row);
+    }
+  }
+
+ private:
+  const TaskModel& m_tasks;
+  const QString& m_provider;
+  const QString& m_scope;
+  const bool m_fixedUrls = m_provider == QLatin1String("jira") || m_provider == QLatin1String("github") ||
+                           m_provider == QLatin1String("gitlab") || m_provider == QLatin1String("redmine") ||
+                           m_provider == QLatin1String("gitea") || m_provider == QLatin1String("forgejo");
+  bool m_hadCards = false;
+  QMultiHash<QString, int> m_urls;
+  QMultiHash<QString, int> m_numbers;
+  QHash<QString, std::priority_queue<std::pair<double, int>>> m_columns;
+};
+
+}  // namespace
+
 AppController::MergeStats AppController::mergeExternalTasks(const QString& providerId,
                                                             const QString& idPrefix,
                                                             const QVector<heap::integrations::ExternalTask>& issues,
                                                             bool complete,
                                                             QStringList* goneCandidates) {
   using heap::integrations::StatusMap;
-  const heap::frame::Span span("mergeExternalTasks");
+  const heap::frame::Span span(heap::trace::Step::TrackerMerge, issues.size());
   MergeStats stats;
   // CI of my open merge / pull requests as this pull saw it (APP-318,
   // dogfood 2026-10-20): news is decided after the loop, folded or not.
@@ -15414,7 +15741,8 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
 
   // Issues the user deleted here. Deleting one is how they say "not mine";
   // re-adding it on the next pull would make the deletion meaningless.
-  const QStringList dismissed = dismissedTasks(providerId);
+  const QStringList dismissedIds = dismissedTasks(providerId);
+  const QSet<QString> dismissed(dismissedIds.cbegin(), dismissedIds.cend());
   // Which filter this batch answers. A card last pulled under another one is
   // not evidence of anything when it is missing (INT-1).
   const QString scopeNow = scopeFingerprintFor(providerId);
@@ -15422,26 +15750,8 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   QSet<QString> seenIds;
   QStringList closedIds;
 
-  // An issue's URL is unique across a whole provider; its number is not, once a
-  // pull spans projects. Claim by URL first so "#5 of repo A" cannot be matched
-  // to the task that "#5 of repo B" is about to claim. Collected up front
-  // because the decision for one issue depends on the whole batch.
-  QSet<QString> claimedByUrl;
-  const auto here = [&providerId, &scopeNow](const Task& cur) {
-    return cur.externalProvider == providerId && heap::integrations::connections::sameSlot(cur.externalMeta.scope, scopeNow);
-  };
-  const bool hadCardsBefore = std::any_of(m_tasks.items().cbegin(), m_tasks.items().cend(), here);
-  for(const heap::integrations::ExternalTask& ext : issues) {
-    if(ext.url.isEmpty()) {
-      continue;
-    }
-    for(const Task& cur : m_tasks.items()) {
-      if(here(cur) && cur.externalUrl == ext.url) {
-        claimedByUrl.insert(cur.id);
-        break;
-      }
-    }
-  }
+  TrackerPullIndex index(m_tasks, providerId, scopeNow, issues);
+  const bool hadCardsBefore = index.hadCards();
 
   // A merge / pull request about a Jira issue is that issue's work, not a
   // card of its own (APP-293): it shows on the issue's card as "PR #n state"
@@ -15464,6 +15774,12 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
        (!dismissed.isEmpty() && dismissed.contains(dismissalKey(ext.externalId, ext.url)))) {
       continue;
     }
+    const auto match = index.find(ext, seenIds);
+    if(match.ambiguous) {
+      continue;
+    }
+    const int row = match.row;
+    const QString existingId = row < 0 ? QString() : m_tasks.items().at(row).id;
     // Before folding: a review folded into its Jira issue has CI all the
     // same, and it is what the owner works through (dogfood 2026-10-20).
     qsizetype ciAt = -1;
@@ -15484,45 +15800,6 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
         ciAt = ciSeen.size() - 1;
       }
     }
-    // Identity is provider + project + issue id, with the URL bridging rows
-    // stored before the project was ever recorded.
-    QString existingId;
-    if(!ext.url.isEmpty()) {
-      for(const Task& cur : m_tasks.items()) {
-        if(here(cur) && cur.externalUrl == ext.url) {
-          existingId = cur.id;
-          break;
-        }
-      }
-    }
-    if(existingId.isEmpty()) {
-      for(const Task& cur : m_tasks.items()) {
-        if(!here(cur) || cur.externalId != ext.externalId) {
-          continue;
-        }
-        // Another issue in this batch owns that row by URL; leave it alone.
-        if(claimedByUrl.contains(cur.id)) {
-          continue;
-        }
-        // A project key or issue number also exists on another instance.
-        // Keep the address of a known ticket immutable, even when the new
-        // account happens to use the same project slug.
-        if((providerId == QLatin1String("jira") || providerId == QLatin1String("github") || providerId == QLatin1String("gitlab") ||
-            providerId == QLatin1String("redmine") || providerId == QLatin1String("gitea") || providerId == QLatin1String("forgejo")) &&
-           !cur.externalUrl.isEmpty() && !ext.url.isEmpty() &&
-           QUrl(cur.externalUrl).adjusted(QUrl::StripTrailingSlash) != QUrl(ext.url).adjusted(QUrl::StripTrailingSlash)) {
-          continue;
-        }
-        // Projects have to be compatible: either side may not know its own yet.
-        const QString& mine = cur.externalMeta.project;
-        if(!mine.isEmpty() && !ext.project.isEmpty() && mine.compare(ext.project, Qt::CaseInsensitive) != 0) {
-          continue;
-        }
-        existingId = cur.id;
-        break;
-      }
-    }
-
     if(!issueKeys.isEmpty()) {
       const QString reviewKind = ext.details.value(QStringLiteral("kind")).toString();
       if(reviewKind == QLatin1String("pr") || reviewKind == QLatin1String("mr")) {
@@ -15546,9 +15823,10 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
           cand.seenAt = m_reviewSeenAt.value(ext.url);
           cand.link = link;
           if(!cand.url.isEmpty()) {
-            const auto row = m_tasks.indexOfId(issueId);
-            if(row >= 0) {
-              keepReviewRun(cand, linkedReview(m_tasks.items().at(row), heap::integrations::connections::reviewKey(cand.url, cand.scope)));
+            const auto issueRow = m_tasks.indexOfId(issueId);
+            if(issueRow >= 0) {
+              keepReviewRun(cand,
+                            linkedReview(m_tasks.items().at(issueRow), heap::integrations::connections::reviewKey(cand.url, cand.scope)));
             }
             linked[issueId].insert(cand.url, cand);
           }
@@ -15583,7 +15861,6 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
       }
     }
 
-    const int row = existingId.isEmpty() ? -1 : m_tasks.indexOfId(existingId);
     Task t;
     if(row >= 0) {
       t = m_tasks.items().at(row);
@@ -15609,7 +15886,6 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
           ext.statusCategory == QLatin1String("done") ||
               StatusMap::column(ext.status, statusOverrides, QString()) == QLatin1String("done"));
     }
-    const bool needsRank = row < 0;
     const Task before = t;
     const bool isNewRow = row < 0;
     seenIds.insert(t.id);
@@ -15828,13 +16104,13 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     if(conflicted) {
       stats.conflictKeys.append(externalKeyOf(t));
     }
-    if(needsRank) {
+    if(isNewRow) {
       // A pulled issue lands at the end of its column with a rank of its own;
       // rank 0 tied it with every other synced card (TASKS-3).
-      const QVector<::Task> col = columnTasks(t.status, t.id);
-      t.rank = heap::board::between(col.isEmpty() ? 0.0 : col.last().rank, 0.0, !col.isEmpty(), false);
+      t.rank = index.appendRank(t.status);
     }
     m_tasks.upsert(t);
+    index.didUpsert(row, before, t);
     (row >= 0 ? stats.updated : stats.added)++;
     if(!review && !t.externalUrl.isEmpty()) {
       if(row < 0 && hadCardsBefore) {
@@ -15857,10 +16133,12 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   // filter changed: the card is out of scope, not gone (INT-1).
   if(complete) {
     for(int i = 0; i < m_tasks.rowCount(); ++i) {
-      Task t = m_tasks.items().at(i);
-      if(!here(t) || t.externalId.isEmpty() || seenIds.contains(t.id) || t.externalMeta.goneUpstream || t.externalMeta.outOfScope) {
+      const Task& cur = m_tasks.items().at(i);
+      if(!index.here(cur) || cur.externalId.isEmpty() || seenIds.contains(cur.id) || cur.externalMeta.goneUpstream ||
+         cur.externalMeta.outOfScope) {
         continue;
       }
+      Task t = cur;
       // An empty scope is a card from before scopes were kept: nothing says
       // which filter it came from, so it gets the benefit of the doubt.
       if(t.externalMeta.scope == scopeNow) {
@@ -18909,7 +19187,7 @@ void AppController::refreshOAuthToken(const QString& providerId, std::function<v
           return;
         }
         if(!r.ok) {
-          qWarning() << providerId << "token refresh failed:" << r.httpStatus << r.error;
+          qWarning("tracker.refresh-failed");
           if(!r.grantRejected) {
             // No answer, a timeout, a 5xx, a captive portal: the network's
             // problem, not the session's (INT-5). Stay signed in, say
@@ -19303,13 +19581,15 @@ void AppController::applyProfileToModels(const Profile& p) {
       columns.insert(v.toMap().value(QStringLiteral("id")).toString());
     }
     const QString first = p.statuses.constFirst().toMap().value(QStringLiteral("id")).toString();
-    for(Task& t : tasks) {
+    // Keep an unchanged list shared with the profile and any outstanding save.
+    for(const auto row : std::views::iota(qsizetype{0}, tasks.size())) {
+      const auto& t = tasks.at(row);
       if(!columns.contains(t.status) && !builtIn.contains(t.status) && t.externalProvider.isEmpty() && !first.isEmpty()) {
-        t.status = first;
+        tasks[row].status = first;
       }
     }
   }
-  m_tasks.reset(tasks);
+  m_tasks.reset(std::move(tasks));
   m_foldedReviews.clear();
   // The reset dropped every "PR #n" the issues showed, and a coach mark
   // pointing at the last profile's card.
@@ -19340,21 +19620,29 @@ void AppController::applyProfileToModels(const Profile& p) {
   }
   // Notes saved before APP-1 kept "Untitled note" whatever they said; they
   // take the title their text suggests now. Saved with the next write.
-  for(Note& n : notes) {
+  std::optional<LegacyTitleLinks> titleLinks;
+  for(qsizetype i = 0; i < notes.size(); ++i) {
+    const auto& n = notes.at(i);
     if(isPlaceholderNoteTitle(n.title)) {
       const QString t = titleFromBody(n.body);
-      if(!t.isEmpty() && heap::notes::backlinksTo(n.id, notes).isEmpty() &&
-         !IncomingNoteLinks{n.id, notes, *m_taskReadCache}.needsTitle(m_tasks.items(), p.docPages)) {
-        n.title = t;
+      if(t.isEmpty() || t == n.title) {
+        continue;
+      }
+      if(!titleLinks) {
+        titleLinks.emplace(notes, m_tasks.items(), p.docPages);
+      }
+      if(titleLinks->mayRename(notes, n, t)) {
+        notes[i].title = t;
       }
     }
   }
+  titleLinks.reset();
   m_notes.reset(notes);
   if(!activeId.isEmpty() && m_notes.indexOfId(activeId) < 0) {
     activeId.clear();
   }
   if(activeId.isEmpty() && !notes.isEmpty() && p.notesState.trimmed().isEmpty()) {
-    activeId = notes.first().id;
+    activeId = notes.constFirst().id;
   }
   m_activeNoteId = activeId;
   m_freshNoteId.clear();
@@ -19410,7 +19698,7 @@ AppController::StateWriter g_stateWriter;
 
 bool defaultStateWriter(const QString& path, const QByteArray& bytes, QString* error) {
   if(!heap::storage::writeAtomically(path, bytes, error)) {
-    qWarning("todocpp: cannot write state.json: %s", qUtf8Printable(error ? *error : QString()));
+    qWarning("storage.write-failed");
     return false;
   }
   return true;
@@ -19651,22 +19939,18 @@ QString AppController::quarantineCorruptState(const QString& path, const QByteAr
     target = fi.absolutePath() + "/state.corrupt-" + stamp + "-" + QString::number(n++) + ".json";
   }
   if(QFile::rename(path, target)) {
-    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined),
-                           {{QStringLiteral("from"), path}, {QStringLiteral("to"), target}});
+    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined));
     return QFileInfo(target).fileName();
   }
   // A lock that lets us read but not rename (sync clients, some AV) — keep a
   // byte-identical copy of what we read instead. The original stays where it
   // is and is replaced by the next atomic save.
-  QString error;
-  if(heap::storage::writeAtomically(target, bytes, &error)) {
-    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined),
-                           {{QStringLiteral("from"), path}, {QStringLiteral("to"), target}, {QStringLiteral("copied"), true}});
+  if(heap::storage::writeAtomically(target, bytes)) {
+    heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantined), {{QStringLiteral("copied"), true}});
     return QFileInfo(target).fileName();
   }
-  qWarning("todocpp: could not quarantine corrupt state.json to %s: %s", qUtf8Printable(target), qUtf8Printable(error));
-  heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantineFailed),
-                         {{QStringLiteral("path"), path}, {QStringLiteral("error"), error}});
+  qWarning("storage.quarantine-failed");
+  heap::recovery::append(QString::fromLatin1(heap::recovery::kQuarantineFailed));
   return {};
 }
 
@@ -19759,7 +20043,7 @@ void AppController::saveStateNow() {
   if(m_loading || m_saveBlocked) {
     return;
   }
-  const heap::frame::Span span("saveStateNow");
+  const heap::frame::Span span(heap::trace::Step::StatePrepare);
 
   // Push live model state back into the active profile.
   snapshotActiveProfile();
@@ -19803,6 +20087,7 @@ void AppController::saveStateNow() {
               forUpdate,
               forImport,
               forRestore]() {
+    const heap::trace::Timer save;
     QJsonObject root = head;
     QJsonArray profilesArr;
     for(const Profile& p : profiles) {
@@ -19825,13 +20110,11 @@ void AppController::saveStateNow() {
     outcome.bytes = bytes.size();
     QString error;
     outcome.ok = writer ? writer(path, bytes) : defaultStateWriter(path, bytes, &error);
+    save.finish(heap::trace::Step::StateSave, outcome.ok ? heap::trace::Result::Completed : heap::trace::Result::Failed);
     if(!outcome.ok) {
       outcome.error = error.isEmpty() ? QStringLiteral("write failed") : error;
-      // A failed write is the fault the user never sees. Leave a local record
-      // so "heap lost my edit" has evidence attached to the next bug report.
-      heap::recovery::append(
-          QString::fromLatin1(heap::recovery::kWriteFailed),
-          {{QStringLiteral("path"), path}, {QStringLiteral("bytes"), bytes.size()}, {QStringLiteral("error"), outcome.error}});
+      // Record the failed write without persisting the error or path.
+      heap::recovery::append(QString::fromLatin1(heap::recovery::kWriteFailed), {{QStringLiteral("bytes"), bytes.size()}});
     } else if(forUpdate) {
       outcome.updateSnapshot =
           !heap::history::write(historyDir, bytes, heap::history::summarize(root), QDateTime::currentDateTime(), QStringLiteral("update"))
@@ -19993,6 +20276,7 @@ void AppController::reloadStateFromDisk(const PreparedSnapshot* prepared) {
   emit pendingUndoChanged();
   clearSelection();
   emit aboutToChangeActiveNote();
+  m_fullTextIndex.clear();
   m_profiles.clear();
   m_activeProfileId.clear();
   m_rootExtra = {};
@@ -20029,9 +20313,8 @@ void AppController::enterUnreadableMode(const QString& error) {
   // session must never do is write over it.
   m_saveBlocked = true;
   const QString path = stateFilePath();
-  heap::recovery::append(QString::fromLatin1(heap::recovery::kUnreadable),
-                         {{QStringLiteral("path"), path}, {QStringLiteral("error"), error}});
-  qWarning("state.json could not be opened (%s) — read-only session, nothing will be saved", qUtf8Printable(error));
+  heap::recovery::append(QString::fromLatin1(heap::recovery::kUnreadable));
+  qWarning("storage.read-failed");
 
   // Show the newest backup so the user can still look things up, clearly
   // flagged; without one, an empty workspace — never the demo, which would
@@ -20094,8 +20377,7 @@ void AppController::loadStateOnStart() {
   const QJsonDocument doc = QJsonDocument::fromJson(read.bytes, &parseError);
   // The damaged-file card says where the file stops reading (R4-104).
   m_storageDamagedAt = doc.isNull() ? parseError.offset : -1;
-  QString shapeError;
-  const bool ok = !doc.isNull() && doc.isObject() && heap::storage::validateShape(doc.object(), &shapeError);
+  const bool ok = !doc.isNull() && doc.isObject() && heap::storage::validateShape(doc.object());
 
   if(!ok) {
     const QString kept = quarantineCorruptState(path, read.bytes);
@@ -20111,12 +20393,10 @@ void AppController::loadStateOnStart() {
       // Promote the recovered backup to be the live state so future saves
       // continue from good data. An atomic write: the original may still be
       // there when the quarantine had to copy rather than move it.
-      QString error;
-      if(!heap::storage::writeAtomically(path, QJsonDocument(recovered).toJson(QJsonDocument::Indented), &error)) {
-        qWarning("todocpp: could not promote backup %s: %s", qUtf8Printable(recoveredFrom), qUtf8Printable(error));
+      if(!heap::storage::writeAtomically(path, QJsonDocument(recovered).toJson(QJsonDocument::Indented))) {
+        qWarning("storage.restore-failed");
       }
-      heap::recovery::append(QString::fromLatin1(heap::recovery::kRecovered),
-                             {{QStringLiteral("from"), recoveredFrom}, {QStringLiteral("reason"), shapeError}});
+      heap::recovery::append(QString::fromLatin1(heap::recovery::kRecovered));
       loadStateDocument(recovered, /*viewOnly=*/false);
       // A banner that stays up, not a toast (PLAT-6): whatever changed after
       // the backup was taken is not in it, and the user has to know where the
@@ -20130,8 +20410,7 @@ void AppController::loadStateOnStart() {
       // What opens is an empty workspace with a banner saying so — never the
       // demo and the welcome tour, which read as "a new install" and invited
       // working on in sample data (PLAT-6).
-      heap::recovery::append(QString::fromLatin1(heap::recovery::kUnrecovered),
-                             {{QStringLiteral("path"), path}, {QStringLiteral("reason"), shapeError}});
+      heap::recovery::append(QString::fromLatin1(heap::recovery::kUnrecovered));
       Profile p = makeStartingProfile(tr_("profile.personal"), QString());
       p.id = QStringLiteral("default");
       m_profiles.push_back(p);
@@ -20185,7 +20464,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly, const Pre
         {{QStringLiteral("data.schemaTooNew"), {QString::number(onDiskSchema), QString::number(heap::state::kSchemaVersion)}}});
     heap::recovery::append(QString::fromLatin1(heap::recovery::kSchemaTooNew),
                            {{QStringLiteral("onDisk"), onDiskSchema}, {QStringLiteral("supported"), heap::state::kSchemaVersion}});
-    qWarning("state.json schema v%d is newer than this build's v%d — saving disabled", onDiskSchema, heap::state::kSchemaVersion);
+    qWarning("storage.schema-newer");
   }
 
   // Keys this build does not know: kept (PLAT-26), from the first version that
@@ -20558,8 +20837,7 @@ void AppController::retainPreMigrationBackup(const QString& path, int fromVersio
   if(QFile::exists(target) || !QFile::copy(path, target)) {
     return;
   }
-  heap::recovery::append(QString::fromLatin1(heap::recovery::kPreMigration),
-                         {{QStringLiteral("from"), path}, {QStringLiteral("to"), target}, {QStringLiteral("schema"), fromVersion}});
+  heap::recovery::append(QString::fromLatin1(heap::recovery::kPreMigration), {{QStringLiteral("schema"), fromVersion}});
   if(fromNewer) {
     QDir d(dir);
     QStringList copies = d.entryList({prefix + "*.json"}, QDir::Files, QDir::Name);
@@ -20761,6 +21039,7 @@ void AppController::deleteProfile(const QString& id) {
   m_undo.pushProfileRemoval(std::move(entry));
   emit pendingUndoChanged();
   const QString name = m_profiles[i].name;
+  m_fullTextIndex.removeProfile(id);
   m_profiles.removeAt(i);
 
   // If we deleted the active one, fall back to its neighbour.
@@ -21283,7 +21562,7 @@ QStringList AppController::docPagesMatching(const QString& query) const {
   return out;
 }
 
-QVariantList AppController::commandPaletteEntries() const {
+QVariantList AppController::commandPaletteEntries(const QStringList& activeTaskIds) const {
   // The palette searches the persisted profiles, not the live models, and the
   // live models only reach a profile when a save runs. That save is debounced
   // by 300 ms, so a task created or edited a moment ago was simply missing
@@ -21331,7 +21610,7 @@ QVariantList AppController::commandPaletteEntries() const {
 
   // Only the command list's preview is capped. The local index keeps
   // complete notes, pages, snippets, links and contact details.
-  constexpr int kBodyCap = 8000;
+  constexpr int kBodyCap = heap::search::FullTextIndex::kCommandPreviewLimit;
   const auto cap = [](QString s) {
     if(s.size() > kBodyCap) {
       s.truncate(kBodyCap);
@@ -21339,6 +21618,7 @@ QVariantList AppController::commandPaletteEntries() const {
     return s;
   };
 
+  const QSet<QString> wanted(activeTaskIds.cbegin(), activeTaskIds.cend());
   for(const Profile& p : m_profiles) {
     // Every note of the profile, and every doc page. This used to index
     // `notesState` — the one note that happened to be open — so Ctrl+K could
@@ -21349,8 +21629,11 @@ QVariantList AppController::commandPaletteEntries() const {
       m["color"] = p.color;
       out.append(m);
     }
-    // Tasks
+    const bool active = p.id == m_activeProfileId;
     for(const Task& t : p.tasks) {
+      if(active && !wanted.contains(t.id)) {
+        continue;
+      }
       QVariantMap m;
       m["kind"] = "task";
       // A mirrored ticket is named by its tracker key ("PROJ-123", "#42"),
@@ -21809,11 +22092,9 @@ void AppController::onGlobalHotkey(int id) {
       emit quickCaptureNotesRequested();
       break;
     case HotkeyCompanion:
-      heap::perf::begin(QStringLiteral("companion"));
       emit companionRequested();
       break;
     case HotkeyDevTools:
-      heap::perf::begin(QStringLiteral("devtools"));
       emit devToolsRequested();
       break;
     default:
@@ -22123,21 +22404,9 @@ QString AppController::shortcutFor(const QString& id) const {
   return i < 0 ? QString() : m_shortcuts[i].toMap().value("sequence").toString();
 }
 
-namespace {
-
-QList<double> uiScaleSteps(const QVariantList& steps) {
-  QList<double> values;
-  for(const QVariant& v : steps) {
-    bool ok = false;
-    const double d = v.toDouble(&ok);
-    if(ok && std::isfinite(d) && d > 0) {
-      values.append(d);
-    }
-  }
-  return values;
+QList<double> AppController::uiScaleSteps() const {
+  return {0.9, 1.0, 1.1, 1.25, 1.5};
 }
-
-}  // namespace
 
 void AppController::setWindowFrameDark(QObject* window, bool dark) const {
   heap::platform::setWindowFrameDark(qobject_cast<QWindow*>(window), dark);
@@ -22148,13 +22417,23 @@ double AppController::systemPixelRatio() const {
   return screen != nullptr ? screen->devicePixelRatio() : 1.0;
 }
 
-double AppController::systemUiScale(const QVariantList& steps) const {
+double AppController::systemUiScale() {
   if(m_systemTextScale <= 0) {
     const bool forced = qEnvironmentVariableIsSet("HEAP_TEXT_SCALE");
-    // A test run reads the same layout on every machine.
-    m_systemTextScale = QStandardPaths::isTestModeEnabled() && !forced ? 1.0 : heap::platform::systemTextScale();
+    // Never let the desktop of a test runner change the layout under test.
+    if(QStandardPaths::isTestModeEnabled() && !forced) {
+      m_systemTextScale = 1.0;
+    } else {
+      m_systemTextScale = heap::platform::systemTextScale(this, [this](double value) {
+        const double before = heap::ui::uiScaleForTextScale(m_systemTextScale, uiScaleSteps());
+        m_systemTextScale = value;
+        if(!qFuzzyCompare(before, heap::ui::uiScaleForTextScale(value, uiScaleSteps()))) {
+          emit systemUiScaleChanged();
+        }
+      });
+    }
   }
-  return heap::ui::uiScaleForTextScale(m_systemTextScale, uiScaleSteps(steps));
+  return heap::ui::uiScaleForTextScale(m_systemTextScale, uiScaleSteps());
 }
 
 double AppController::screenUiScale() const {
@@ -22168,15 +22447,12 @@ double AppController::screenUiScale() const {
   return heap::ui::screenDefaultScale(screen->size().width(), screen->size().height(), inches, screen->devicePixelRatio());
 }
 
-double AppController::defaultUiScale(const QVariantList& steps) const {
-  return std::max(screenUiScale(), systemUiScale(steps));
+double AppController::defaultUiScale() {
+  return std::max(screenUiScale(), systemUiScale());
 }
 
-double AppController::stepUiScale(int direction, const QVariantList& steps) {
-  const QList<double> values = uiScaleSteps(steps);
-  if(values.isEmpty()) {
-    return 1.0;
-  }
+double AppController::stepUiScale(int direction) {
+  const QList<double> values = uiScaleSteps();
   const auto [lo, hi] = std::minmax_element(values.cbegin(), values.cend());
   QJsonObject settings = QJsonDocument::fromJson(m_appSettingsJson.toUtf8()).object();
   QJsonObject appearance = settings.value(QStringLiteral("appearance")).toObject();
@@ -22189,13 +22465,13 @@ double AppController::stepUiScale(int direction, const QVariantList& steps) {
       settings.insert(QStringLiteral("appearance"), appearance);
       setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
     }
-    return defaultUiScale(steps);
+    return defaultUiScale();
   }
   // Read the way Theme.scale does: unset is the default on screen (the first
   // Ctrl+= stored the 110 % already shown, SHELL-3), anything outside the
   // steps' range is 1.
   const QJsonValue stored = appearance.value(QStringLiteral("uiScale"));
-  double current = stored.isDouble() ? stored.toDouble() : defaultUiScale(steps);
+  double current = stored.isDouble() ? stored.toDouble() : defaultUiScale();
   if(!std::isfinite(current) || current < *lo - 1e-6 || current > *hi + 1e-6) {
     current = 1.0;
   }
@@ -23184,13 +23460,13 @@ void AppController::runAutomation() {
 }
 
 void AppController::runAutomationAt(const QDateTime& now) {
-  const heap::frame::Span span("runAutomation");
+  const heap::frame::Span span(heap::trace::Step::Automation);
   const QScopedValueRollback<QDateTime> automationClock(m_automationNow, now);
   // Reminders sent during this tick reach reminders.json once, at its end.
   ++m_reminderBatchDepth;
   const auto flushReminders = qScopeGuard([this]() {
-    if(--m_reminderBatchDepth == 0 && m_reminderSavePending) {
-      m_reminderSavePending = false;
+    if(--m_reminderBatchDepth == 0 && m_pendingReminderClock) {
+      m_pendingReminderClock.reset();
       saveSentReminders();
     }
   });
@@ -23225,8 +23501,8 @@ void AppController::runAutomationAt(const QDateTime& now) {
     const auto& tasks = own ? m_tasks.items() : profile.tasks;
     QSet<QString> stuck;
     for(const auto& t : tasks) {
-      if(t.archived || t.someday || heap::local::displayScheduledAt(t).date() > today || !blocked.contains(t.status) ||
-         !t.statusChangedAt.isValid()) {
+      if(t.archived || t.someday || !blocked.contains(t.status) || !t.statusChangedAt.isValid() ||
+         heap::local::displayScheduledAt(t).date() > today) {
         continue;
       }
       if(t.statusChangedAt.daysTo(now) >= stuckDays) {
@@ -23268,14 +23544,16 @@ void AppController::runAutomationAt(const QDateTime& now) {
       dropFutureFocusBlocks(id);
       persistedAny = true;
     }
-    for(Profile& p : m_profiles) {
-      if(p.id == m_activeProfileId) {
+    for(const auto i : std::views::iota(qsizetype{0}, m_profiles.size())) {
+      if(m_profiles.at(i).id == m_activeProfileId) {
         continue;
       }
-      const QHash<QString, int> theirs = archiveDaysByStatus(p.statuses, doneDays);
-      for(Task& t : p.tasks) {
-        if(archiveDue(t, theirs)) {
-          t.archived = true;
+      const auto theirs = archiveDaysByStatus(m_profiles.at(i).statuses, doneDays);
+      // The minute tick commonly overlaps a save or a Git sync snapshot. Only
+      // detach the affected profile's task list when an item really expires.
+      for(const auto row : std::views::iota(qsizetype{0}, m_profiles.at(i).tasks.size())) {
+        if(archiveDue(m_profiles.at(i).tasks.at(row), theirs)) {
+          m_profiles[i].tasks[row].archived = true;
           persistedAny = true;
         }
       }
@@ -23352,7 +23630,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
     for(const Task& t : m_tasks.items()) {
       consider(m_activeProfileId, t);
     }
-    for(const Profile& p : m_profiles) {
+    for(const Profile& p : std::as_const(m_profiles)) {
       if(p.id != m_activeProfileId) {
         doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {
@@ -23430,7 +23708,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
     for(const Task& t : m_tasks.items()) {
       consider(m_activeProfileId, t);
     }
-    for(const Profile& p : m_profiles) {
+    for(const Profile& p : std::as_const(m_profiles)) {
       if(p.id != m_activeProfileId) {
         doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {
@@ -23492,7 +23770,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
     for(const Task& t : m_tasks.items()) {
       remind(m_activeProfileId, t);
     }
-    for(const Profile& p : m_profiles) {
+    for(const Profile& p : std::as_const(m_profiles)) {
       if(p.id != m_activeProfileId) {
         doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {
@@ -23510,9 +23788,17 @@ void AppController::runAutomationAt(const QDateTime& now) {
   // promise the app did not keep. The occurrences are what is on the calendar
   // — a series is one stored row, and a deleted occurrence is not a meeting —
   // and tomorrow is included, for a 00:05 call and a 23:55 reminder.
-  if(notif.value("meetingReminders", true).toBool()) {
-    const int lead = qMax(0, notif.value("meetingLead", 5).toInt());
-    const QVector<CalEvent> occurrences = reminderOccurrences(today);
+  const int lead = qMax(0, notif.value("meetingLead", 5).toInt());
+  const bool remindMeetings = notif.value("meetingReminders", true).toBool();
+  const auto sound = heap::platform::soundSettingsFrom(s);
+  const bool chime = !s_headless && sound.enabled && sound.meetingChimes && !sound.chimeMinutes.isEmpty();
+  // Expand recurring meetings just once per minute, including exceptions
+  // and per-subscription overrides. The same snapshot feeds all three checks.
+  QVector<CalEvent> occurrences;
+  if(remindMeetings || chime) {
+    occurrences = reminderOccurrences(today);
+  }
+  if(remindMeetings) {
     for(const heap::cal::DueReminder& due : heap::cal::dueMeetingReminders(occurrences, now, lead, sentReminderKeys())) {
       markReminderSent(due.key, now);
       // N/X-Ntf-OS (R3-025): "1:1 с Олегом через 5 мин" / "11:00–11:30 · Zoom".
@@ -23535,20 +23821,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
   if(notif.value("standupReminder", true).toBool() && isWorkDay(today)) {
     const QVariantMap cal = s.value("calendar").toMap();
     const QTime standup = heap::cal::clockTime(cal.value("standupTime", "10:00").toString());
-    const int lead = qMax(0, notif.value("meetingLead", 5).toInt());
-    // A standup on the calendar that day has its own reminder; a second
-    // "Standup soon" was noise (IDIOT-CAL-9) — and at its own hour, when the
-    // real one is at 02:00 for a team in New York, it was wrong (A6-19).
-    bool onCalendar = false;
     if(standup.isValid()) {
-      for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), today, today)) {
-        if(e.type == QStringLiteral("standup") && !e.allDay && e.date == today) {
-          onCalendar = true;
-          break;
-        }
-      }
-    }
-    if(standup.isValid() && !onCalendar) {
       CalEvent st;
       st.id = QStringLiteral("standup");
       st.title = tr_("notify.standupTitle");
@@ -23557,6 +23830,16 @@ void AppController::runAutomationAt(const QDateTime& now) {
       st.start = standup.hour() + (standup.minute() / 60.0);
       st.end = st.start + 0.25;
       for(const heap::cal::DueReminder& due : heap::cal::dueMeetingReminders({st}, now, lead, sentReminderKeys())) {
+        // A real standup on this day suppresses the synthetic reminder.
+        // With only standups enabled, look at the calendar solely when due.
+        if(!remindMeetings && !chime) {
+          occurrences = heap::cal::expandedEvents(m_events.items(), today, today);
+        }
+        if(std::any_of(occurrences.cbegin(), occurrences.cend(), [today](const CalEvent& event) {
+             return event.type == QStringLiteral("standup") && !event.allDay && event.date == today;
+           })) {
+          break;
+        }
         markReminderSent(due.key, now);
         const auto ref = heap::notify::occurrenceRef(m_activeProfileId, QStringLiteral("standup"), due.startsAt);
         const auto routeId = heap::notify::routingId(QStringLiteral("standup"), ref);
@@ -23566,11 +23849,16 @@ void AppController::runAutomationAt(const QDateTime& now) {
                           QStringLiteral("standup"),
                           routeId);
       }
+      if(chime) {
+        occurrences.append(std::move(st));
+      }
     }
   }
 
   // 5b. The chimes as a meeting comes closer (APP-178).
-  meetingChimesAt(now);
+  if(chime) {
+    meetingChimesAt(now, occurrences, sound.chimeMinutes);
+  }
 
   // 6. The safety net (APP-157…): each off unless switched on.
   checkEndOfDayAt(now);
@@ -23845,14 +24133,19 @@ QSet<QString> AppController::sentReminderKeys() const {
 }
 
 void AppController::markReminderSent(const QString& key, const QDateTime& at) {
+  // A notification can re-enter automation. Publish each key immediately,
+  // but scan the history only on the first delivery at a given tick time.
   m_sentReminders.insert(key, at);
+  if(m_reminderBatchDepth > 0 && m_pendingReminderClock == at) {
+    return;
+  }
   // Three days is longer than any reminder stays due.
   const QDateTime horizon = at.addDays(-3);
   for(auto it = m_sentReminders.begin(); it != m_sentReminders.end();) {
     it = it.value() < horizon ? m_sentReminders.erase(it) : std::next(it);
   }
   if(m_reminderBatchDepth > 0) {
-    m_reminderSavePending = true;
+    m_pendingReminderClock = at;
     return;
   }
   saveSentReminders();

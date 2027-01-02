@@ -2,6 +2,7 @@
 #include "integrations/JiraContentWrite.h"
 #include "integrations/JiraProvider.h"
 #include "integrations/LiveSync.h"
+#include "integrations/ReadTimeout.h"
 #include "integrations/ReplyError.h"
 #include "integrations/SmartChecklist.h"
 #include "integrations/SmartChecklistEdit.h"
@@ -640,22 +641,19 @@ QJsonObject jiraCurrentSprint(const QJsonValue& sprintFieldValue) {
   return best;
 }
 
-QVector<ExternalTask> parseJiraIssues(const QByteArray& json,
-                                      const QString& baseUrl,
-                                      const QString& sprintField,
-                                      const QStringList& pointsFields,
-                                      const QStringList& checklistFields,
-                                      const QString& epicLinkField) {
+namespace {
+
+QVector<ExternalTask> parseJiraIssueRows(const QJsonArray& issues,
+                                         const QString& baseUrl,
+                                         const QString& sprintField,
+                                         const QStringList& pointsFields,
+                                         const QStringList& checklistFields,
+                                         const QString& epicLinkField) {
   QVector<ExternalTask> out;
-  const QJsonDocument doc = QJsonDocument::fromJson(json);
-  if(!doc.isObject()) {
-    return out;
-  }
   QString site = baseUrl;
   while(site.endsWith('/')) {
     site.chop(1);
   }
-  const QJsonArray issues = doc.object().value(QStringLiteral("issues")).toArray();
   out.reserve(issues.size());
   for(const auto& v : issues) {
     const QJsonObject o = v.toObject();
@@ -848,6 +846,18 @@ QVector<ExternalTask> parseJiraIssues(const QByteArray& json,
     out.append(t);
   }
   return out;
+}
+
+}  // namespace
+
+QVector<ExternalTask> parseJiraIssues(const QByteArray& json,
+                                      const QString& baseUrl,
+                                      const QString& sprintField,
+                                      const QStringList& pointsFields,
+                                      const QStringList& checklistFields,
+                                      const QString& epicLinkField) {
+  const auto issues = QJsonDocument::fromJson(json).object().value(QStringLiteral("issues")).toArray();
+  return parseJiraIssueRows(issues, baseUrl, sprintField, pointsFields, checklistFields, epicLinkField);
 }
 
 QVector<ExternalComment> parseJiraComments(const QByteArray& json, int* total, const QString& self) {
@@ -1258,11 +1268,20 @@ void JiraProvider::sendOnce(const QByteArray& method,
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
   }
 
-  const auto finish = [done](QNetworkReply* reply) {
+  // Both deployments use POST for JQL. Only those exact search routes
+  // share the GET inactivity limit and the existing search retry policy.
+  const bool search = !siteRelative && method == "POST" && (path == QStringLiteral("/search") || path == QStringLiteral("/search/jql"));
+  const bool read = method == "GET" || search;
+  if(read) {
+    limitReadTimeout(req, m_nam);
+  }
+  const auto finish = [done, read](QNetworkReply* reply) {
     reply->deleteLater();
     ApiResult r;
-    r.status = replyHttpStatus(reply);
-    r.body = reply->readAll();
+    r.status = read ? readStatus(reply) : replyHttpStatus(reply);
+    if(reply->isOpen()) {
+      r.body = reply->readAll();
+    }
     r.ok = reply->error() == QNetworkReply::NoError;
     r.retryAfter = reply->rawHeader("Retry-After");
     if(!r.ok) {
@@ -1271,10 +1290,9 @@ void JiraProvider::sendOnce(const QByteArray& method,
     done(r);
   };
   QNetworkReply* reply = m_nam->sendCustomRequest(req, method, body);
-  // Jira's two JQL searches are reads sent as POST. A proxy may close a
-  // reused connection between pages. Never replay a mutation or an HTTP
-  // response, including a rate limit, and keep the original account.
-  if(siteRelative || method != "POST" || (path != QStringLiteral("/search") && path != QStringLiteral("/search/jql"))) {
+  // A proxy may close a reused connection between pages. Never replay a
+  // mutation or an HTTP response, including a rate limit.
+  if(!search) {
     connect(reply, &QNetworkReply::finished, this, [reply, finish]() {
       finish(reply);
     });
@@ -1301,6 +1319,7 @@ void JiraProvider::resolveCloudId(std::function<void(bool)> done) {
   }
   // Public, unauthenticated endpoint on the site itself: {"cloudId":"…"}.
   QNetworkRequest req{QUrl(m_baseUrl + QStringLiteral("/_edge/tenant_info"))};
+  limitReadTimeout(req, m_nam);
   // Qt would follow a redirect to another host and carry the credentials
   // with it; keep every authenticated call on the origin it was aimed at.
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
@@ -1334,6 +1353,7 @@ void JiraProvider::detectDeployment(const std::function<void()>& then) {
   // serverInfo is the one endpoint both products answer the same way, and on
   // Server/DC it is usually readable without credentials.
   QNetworkRequest req{QUrl(m_baseUrl + QStringLiteral("/rest/api/2/serverInfo"))};
+  limitReadTimeout(req, m_nam);
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
   req.setRawHeader("Accept", "application/json");
   req.setRawHeader("User-Agent", "tabless-sync");
@@ -1573,7 +1593,14 @@ void JiraProvider::pullPage(const QString& cursor, int startAt) {
        searchPath,
        QJsonDocument(payload).toJson(QJsonDocument::Compact),
        [this, site, server, startAt, sprintField, pointsFields, checklistFields, epicLinkField](const ApiResult& r) {
-         if(!r.ok) {
+         // A full JQL POST has no cached page to reuse on 304. Only an
+         // explicit issues array can establish that a filter is empty.
+         const auto root = r.ok ? QJsonDocument::fromJson(r.body).object() : QJsonObject{};
+         const auto issues = root.value(QStringLiteral("issues"));
+         if(!r.ok || r.status == 304 || !issues.isArray()) {
+           const auto error = r.ok ? QStringLiteral("HTTP %1 — Jira returned no search page").arg(r.status) : r.error;
+           setLastPullComplete(false);
+           setLastRetryAfterSecs(live::retryAfterSecs(r.retryAfter, QDateTime::currentDateTimeUtc()));
            if(m_pullPage > 0) {
              // Pages already in hand are real issues; discarding them because the
              // tail failed is a worse answer than a short one. Status 0 keeps
@@ -1583,24 +1610,23 @@ void JiraProvider::pullPage(const QString& cursor, int startAt) {
              const int pages = m_pullPage;
              m_pulling = false;
              m_pulled.clear();
-             setLastPullComplete(false);
              notePulledProjects(got);
              emit tasksFetched(got);
-             emit pullFailed(0, QStringLiteral("Jira: only %1 page(s) — %2").arg(pages).arg(r.error));
+             emit pullFailed(0, QStringLiteral("Jira: only %1 page(s) — %2").arg(pages).arg(error));
              return;
            }
            m_pulling = false;
-           setLastRetryAfterSecs(live::retryAfterSecs(r.retryAfter, QDateTime::currentDateTimeUtc()));
-           emit pullFailed(r.status, r.error);
+           // Broken bodies, including a timeout after the HTTP headers,
+           // must not report 2xx/3xx health to the scheduler.
+           emit pullFailed(r.status >= 400 ? r.status : 0, error);
            return;
          }
-         const QVector<ExternalTask> page = parseJiraIssues(r.body, site, sprintField, pointsFields, checklistFields, epicLinkField);
+         const auto page = parseJiraIssueRows(issues.toArray(), site, sprintField, pointsFields, checklistFields, epicLinkField);
          m_pulled += page;
          ++m_pullPage;
 
          QString nextCursor;
          int nextStart = 0;
-         const QJsonObject root = QJsonDocument::fromJson(r.body).object();
          // Whether the tracker has more to give, cap or no cap.
          const bool more = server ? page.size() >= kJiraPageSize : !root.value(QStringLiteral("isLast")).toBool(false);
          if(m_pullPage < kJiraMaxPages) {
@@ -1972,6 +1998,7 @@ void JiraProvider::fetchAvatar(const QString& url) {
     return;
   }
   QNetworkRequest req{u};
+  limitReadTimeout(req, m_nam);
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
   req.setRawHeader("Accept", "image/*");
   req.setRawHeader("User-Agent", "tabless-sync");
@@ -1979,8 +2006,10 @@ void JiraProvider::fetchAvatar(const QString& url) {
   connect(reply, &QNetworkReply::finished, this, [reply, done]() {
     reply->deleteLater();
     ApiResult r;
-    r.status = replyHttpStatus(reply);
-    r.body = reply->readAll();
+    r.status = readStatus(reply);
+    if(reply->isOpen()) {
+      r.body = reply->readAll();
+    }
     r.ok = reply->error() == QNetworkReply::NoError;
     if(!r.ok) {
       r.error = describeHttpError(r.status, r.body, reply->errorString());

@@ -135,6 +135,9 @@ TestCase {
             AppController.language = "ru";
             const panel = createTemporaryQmlObject('import TodoCpp; TaskOwnersPanel { width: 380 }', host);
             panel.taskId = tc.taskId;
+            verify(!findChild(panel, "owner-review-confirm"), "no review form before a report arrives");
+            AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, report(["@sam"]));
+            tryVerify(() => panel.hasReport && panel.visible);
             const dialog = findChild(panel, "owner-review-confirm");
             verify(!!dialog);
             dialog.snapshot = {task: tc.taskId, key: "old", handle: "@sam", gitlab: true,

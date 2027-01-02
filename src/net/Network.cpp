@@ -1,3 +1,4 @@
+#include "diag/Trace.h"
 #include "net/Network.h"
 
 #include <QAuthenticator>
@@ -92,11 +93,43 @@ class NetworkManager : public QNetworkAccessManager {
   QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* outgoingData) override {
     const NetworkConfig config = Network::instance().config();
     const QString scheme = request.url().scheme();
-    if((scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) && !proxyProblem(config).isEmpty() &&
-       !bypassesProxy(config, request.url().host())) {
-      return new ProxyConfigReply(op, request, this);
+    const bool web = scheme == QStringLiteral("http") || scheme == QStringLiteral("https");
+    const trace::Timer timer;
+    QNetworkReply* reply = nullptr;
+    if(web && !proxyProblem(config).isEmpty() && !bypassesProxy(config, request.url().host())) {
+      reply = new ProxyConfigReply(op, request, this);
+    } else {
+      reply = QNetworkAccessManager::createRequest(op, Network::instance().prepared(request), outgoingData);
     }
-    return QNetworkAccessManager::createRequest(op, Network::instance().prepared(request), outgoingData);
+    if(web && timer.active() && reply) {
+      // The URL, custom method, headers, body and server-provided error
+      // strings must never leave the request, even on a failed connection.
+      const auto finished = [op, timer, reply] {
+        auto step = trace::Step::NetworkOther;
+        if(op == GetOperation || op == HeadOperation) {
+          step = trace::Step::NetworkRead;
+        } else if(op == PostOperation || op == PutOperation || op == DeleteOperation) {
+          step = trace::Step::NetworkSend;
+        }
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto error = reply->error();
+        auto result = trace::Result::Completed;
+        if(error == QNetworkReply::OperationCanceledError) {
+          result = trace::Result::Cancelled;
+        } else if(error == QNetworkReply::TimeoutError) {
+          result = trace::Result::Timeout;
+        } else if(error != QNetworkReply::NoError || status >= 400) {
+          result = trace::Result::Failed;
+        }
+        timer.finish(step, result, -1, status >= 100 && status <= 599 ? status : 0, static_cast<int>(error));
+      };
+      if(reply->isFinished()) {
+        finished();
+      } else {
+        connect(reply, &QNetworkReply::finished, reply, finished, Qt::SingleShotConnection);
+      }
+    }
+    return reply;
   }
 };
 

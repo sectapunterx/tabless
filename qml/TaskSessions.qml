@@ -99,13 +99,19 @@ ColumnLayout {
     readonly property var sources: root._open && root.taskId && root.rev >= 0 && AppController.mrRevision >= 0
         ? AppController.worklogSources(root.taskId) : []
     onTaskIdChanged: {
-        worklog.close();
+        if (root.worklog) root.worklog.close();
         root.finish(true);
         root._open = false;
     }
     onVisibleChanged: if (!visible && root._editId) root.finish(true)
 
-    WorklogDialog { id: worklog }
+    readonly property WorklogDialog worklog: worklogLoader.item as WorklogDialog
+    Loader {
+        id: worklogLoader
+        active: false
+        visible: false
+        source: "WorklogDialog.qml"
+    }
 
     Connections {
         target: root.Window.window
@@ -114,7 +120,7 @@ ColumnLayout {
     }
     Connections {
         target: AppController
-        function onActiveProfileChanged() { worklog.close(); root.finish(true); root._open = false; }
+        function onActiveProfileChanged() { if (root.worklog) root.worklog.close(); root.finish(true); root._open = false; }
     }
 
     spacing: Theme.spXs
@@ -277,7 +283,10 @@ ColumnLayout {
                 id: jiraAction
                 label: I18n.t("worklog.title")
                 tip: ses.modelData.worklogPending ? I18n.t("worklog.pending") : I18n.t("worklog.title")
-                onActivated: worklog.show(root.taskId, ses.modelData, root.sources)
+                    onActivated: {
+                        worklogLoader.active = true;
+                        if (root.worklog) root.worklog.show(root.taskId, ses.modelData, root.sources);
+                    }
             }
         }
         Text {

@@ -86,7 +86,8 @@ FocusScope {
         else root.taskClicked(t.id);
     }
     function focusView() {
-        if (root.firstRun) firstRunHero.focusInput();
+        const entry = firstRunHero.item as FirstRunHero;
+        if (root.firstRun && entry) entry.focusInput();
         else root.forceActiveFocus();
     }
     // Main hands the keyboard to a view through takeFocus(): on the first
@@ -371,8 +372,8 @@ FocusScope {
         // Where a meeting across midnight really ends (A3-3, A6-3).
         if (b.toNextDay) parts.push(I18n.t("today.untilNextDay").arg(root._hm(b.realEnd)));
         if (b.fromPrevDay) parts.push(I18n.t("today.untilNext").arg(root._hm(b.end)));
-        if ((b.overlapsWith || []).length > 0) parts.push(root.workday || root.stacked ? I18n.t("today.overlapShort")
-            : I18n.t("today.overlaps").arg(b.overlapsWith.join(", ")));
+        if (b.conflict) parts.push(root.workday || root.stacked ? I18n.t("today.overlapShort")
+            : I18n.t("today.overlaps").arg(DayPlanRows.overlapTitles(b, root.dayData.blocks).join(", ")));
         return parts.join(" · ");
     }
 
@@ -411,23 +412,24 @@ FocusScope {
             out.push({ kind: "task", start: -0.75, block: b });
         // Planned for the day with no time, under the all-day row (IDIOT-CAL-10).
         for (const b of d.dayOnly || []) out.push({ kind: "task", start: -0.5, block: b });
-        for (const b of d.blocks) out.push({ kind: b.kind, start: b.start, block: b });
+        const timed = [];
+        for (const b of d.blocks) timed.push({ kind: b.kind, start: b.start, block: b });
         // Reminders to self (dogfood 2026-10-22): at their time; the ones with
         // none, or left from an earlier day, under "someday" at the bottom,
         // the first of them with a rule above it.
-        let firstSomeday = true;
+        const someday = [];
         for (const b of d.reminders || []) {
-            if (!b.someday) { out.push({ kind: "task", start: b.start, block: b }); continue; }
-            out.push({ kind: "task", start: 1000, block: firstSomeday ? Object.assign({ somedayFirst: true }, b) : b });
-            firstSomeday = false;
+            if (!b.someday) { timed.push({ kind: "task", start: b.start, block: b }); continue; }
+            someday.push({ kind: "task", start: 1000, block: someday.length ? b : Object.assign({ somedayFirst: true }, b) });
         }
-        DayPlanRows.addGaps(out, d.free, root.isToday, root.nowHour);
+        DayPlanRows.addGaps(timed, d.free, root.isToday, root.nowHour);
         if (root.isToday && !root.meetingOn && root.nowHour >= d.fromHour && root.nowHour <= Math.max(d.toHour, d.workEnd))
-            out.push({ kind: "now", start: root.nowHour });
+            timed.push({ kind: "now", start: root.nowHour });
         // A lone end-of-work marker after hours creates a phantom schedule.
-        if (d.workday && (!root.emptyPlan || out.length)) out.push({ kind: "end", start: d.workEnd });
-        const order = { allday: 0, meeting: 1, task: 1, now: 2, free: 3, end: 4 };
-        out.sort((a, b) => a.start - b.start || order[a.kind] - order[b.kind]);
+        if (d.workday && (!root.emptyPlan || out.length || timed.length || someday.length))
+            timed.push({ kind: "end", start: d.workEnd });
+        DayPlanRows.appendTimed(out, timed);
+        for (const row of someday) out.push(row);
         return out;
     }
     readonly property bool dayEmpty: !root.dayData.blocks || (root.dayData.blocks.length === 0 && (root.dayData.allDay || []).length === 0
@@ -668,14 +670,14 @@ FocusScope {
     property bool cursorVisible: false
     property string cursorKey: ""
     property int _cursorIdx: 0
-    readonly property bool cardMenuOpen: menuHost.menuOpen || todayCi.visible || eventMenu.visible || eventMenu.lengthsMenu.visible
-    CiPopover { id: todayCi }
+    readonly property bool cardMenuOpen: menuHost.menuOpen || todayCi.showing || eventMenu.showing || personMenu.showing
+    CiPopoverHost { id: todayCi }
     SeriesScopeDialog { id: scopeAsk }
     readonly property alias meetingMenu: eventMenu
     CalendarEventMenu {
         id: eventMenu
         viewName: "today"
-        viewActive: root.activeView
+        viewActive: root.activeView && root.dayData.owner === AppController.activeProfileId
         scopePrompt: scopeAsk
         onOpenRequested: (event, field) => root.eventEditRequested(event, field)
     }
@@ -926,6 +928,7 @@ FocusScope {
     }
     PersonMenu {
         id: personMenu
+        viewActive: root.activeView && root.dayData.owner === AppController.activeProfileId
         onEditRequested: (id) => root.personEditRequested(id)
         onLinksRequested: (id) => root.peopleRequested(id)
     }
@@ -1370,27 +1373,34 @@ FocusScope {
                 function onActiveFocusItemChanged() { if (firstPage.visible) Qt.callLater(firstPage.keepVisible); }
             }
             onHeightChanged: if (visible) Qt.callLater(firstPage.keepVisible)
-            FirstRunHero {
+            Loader {
                 id: firstRunHero
                 width: firstPage.width
                 y: Math.min(Theme.px(root.plain ? 150 : 90), Math.max(0, (firstPage.height - height) / 3))
-                onCreated: (id) => {
-                    root.firstTaskCreated(id);
-                    const profile = AppController.activeProfileId;
-                    Qt.callLater(() => {
-                        if (!root.visible || profile !== AppController.activeProfileId) return;
-                        const index = root._items().findIndex(it => it.kind === "task" && it.id === id && !root._isOther(it.block));
-                        root.focusView();
-                        if (emptyUndCA.visible && emptyUndated.single && emptyUndated.single.id === id)
-                            emptyUndCA.forceActiveFocus(Qt.TabFocusReason);
-                        else if (index >= 0) root._placeIdx(index);
-                    });
+                // Creating the first task ends firstRun before the editor emits created.
+                // Keep an opened form through that hand-off and never load it for returning users.
+                property bool visited: false
+                active: root.firstRun || visited
+                onLoaded: visited = true
+                sourceComponent: FirstRunHero {
+                    onCreated: (id) => {
+                        root.firstTaskCreated(id);
+                        const profile = AppController.activeProfileId;
+                        Qt.callLater(() => {
+                            if (!root.visible || profile !== AppController.activeProfileId) return;
+                            const index = root._items().findIndex(it => it.kind === "task" && it.id === id && !root._isOther(it.block));
+                            root.focusView();
+                            if (emptyUndCA.visible && emptyUndated.single && emptyUndated.single.id === id)
+                                emptyUndCA.forceActiveFocus(Qt.TabFocusReason);
+                            else if (index >= 0) root._placeIdx(index);
+                        });
+                    }
+                    onReviewRequested: (raw, rejected) => root.firstCaptureRequested(raw, rejected)
+                    onKeysRequested: root.firstKeysRequested()
+                    onConnectRequested: root.connectRequested()
+                    onImportRequested: root.importRequested()
+                    onExampleRequested: root.exampleRequested()
                 }
-                onReviewRequested: (raw, rejected) => root.firstCaptureRequested(raw, rejected)
-                onKeysRequested: root.firstKeysRequested()
-                onConnectRequested: root.connectRequested()
-                onImportRequested: root.importRequested()
-                onExampleRequested: root.exampleRequested()
             }
         }
 
@@ -2656,6 +2666,12 @@ FocusScope {
                                             objectName: "today-person-open"
                                             label: [pr.displayName, pr.modelData.question].filter(Boolean).join(" — ")
                                             tip: label
+                                            Keys.onShortcutOverride: e => { if (personMenu.menuKey(e)) e.accepted = true; }
+                                            Keys.onPressed: e => {
+                                                if (!personMenu.menuKey(e)) return;
+                                                e.accepted = true;
+                                                if (!e.isAutoRepeat) personMenu.openFor(pr.modelData, pr);
+                                            }
                                             onActivated: root.peopleRequested(pr.modelData.id)
                                         }
                                     }
@@ -3432,7 +3448,7 @@ FocusScope {
         readonly property bool meeting: dr.modelData.kind !== "task"
         readonly property bool planRow: root.workday && root._inPlan(dr.modelData)
         readonly property string source: dr.planRow && !root._isOther(dr.b) && dr.b.id ? String((AppController.taskById(dr.b.id).ticket || {}).provider || "") : ""
-        readonly property bool conflict: root.workday && (dr.b.overlapsWith || []).length > 0
+        readonly property bool conflict: root.workday && !!dr.b.conflict
         readonly property bool slimAgenda: root.workday && !dr.planRow && dr.width < Theme.px(450)
         readonly property string returnKey: dr.item ? root._rowKey(dr.modelData) : ""
         // A meeting going on (dogfood 2026-10-30): the same card, quietly
@@ -3815,7 +3831,8 @@ FocusScope {
                                                    : drActions.visible ? drActions.width + Theme.spXl : 0))
             height: parent.height
             label: dr.b.title || ""
-            tip: dr.conflict ? label + " · " + I18n.t("today.overlaps").arg(dr.b.overlapsWith.join(", ")) : label
+            tip: dr.conflict && (hovered || keyboardFocused)
+                 ? label + " · " + I18n.t("today.overlaps").arg(DayPlanRows.overlapTitles(dr.b, root.dayData.blocks).join(", ")) : label
             acceptedButtons: dr.meeting || !root._isOther(dr.b) ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
             onContextRequested: {
                 if (dr.meeting) eventMenu.showFor(dr.b.id, dr.b.occurrence);

@@ -30,6 +30,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileOpenEvent>
+#include <QJSEngine>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -85,6 +86,122 @@ TEST(DesktopKeyboard, HoldingEscapeDismissesOneLayerOnlyInTheRoutedWindow) {
   // A router whose tool was destroyed must not become application-wide.
   escape(&other, true);
   EXPECT_EQ(other.presses, 2);
+}
+
+namespace {
+
+// Drive the filter directly so a missing ShortcutOverride or KeyPress is
+// reproducible without opening a native window or waiting for the OS.
+struct RoutedKeyboard {
+  QJSEngine js;
+  QWindow window;
+
+  struct Router : KeyRouter {
+    using KeyRouter::eventFilter;
+  } keys;
+
+  RoutedKeyboard() {
+    keys.setWindow(&window);
+    keys.setHandler(js.evaluate(QStringLiteral("var ran = []; (function(ids, dry) { if (!dry) ran.push(ids); return ids; })")));
+  }
+
+  QString commands() {
+    return js.evaluate(QStringLiteral("ran.join(',')")).toString();
+  }
+
+  int count() const {
+    return js.globalObject().property(QStringLiteral("ran")).property(QStringLiteral("length")).toInt();
+  }
+
+  bool key(QEvent::Type type, int code, Qt::KeyboardModifiers mods = {}, bool repeat = false, const QString& text = {}) {
+    QKeyEvent event(type, code, mods, text, repeat);
+    return keys.eventFilter(&window, &event);
+  }
+
+  bool press(int code, Qt::KeyboardModifiers mods = {}, bool repeat = false, const QString& text = {}) {
+    const bool taken = key(QEvent::ShortcutOverride, code, mods, repeat, text);
+    EXPECT_EQ(key(QEvent::KeyPress, code, mods, repeat, text), taken);
+    return taken;
+  }
+};
+
+}  // namespace
+
+TEST(DesktopKeyboard, DeactivationCancelsAPrefixOnlyForItsOwnWindow) {
+  RoutedKeyboard k;
+  k.keys.setBindings(
+      {QVariantMap{{"id", "section.knowledge.alt"}, {"sequence", "G, N"}}, QVariantMap{{"id", "task.done"}, {"sequence", "D"}}});
+  QWindow other;
+  QEvent away(QEvent::WindowDeactivate);
+  QEvent back(QEvent::WindowActivate);
+  ASSERT_TRUE(k.press(Qt::Key_G));
+  k.keys.eventFilter(&other, &away);
+  EXPECT_EQ(k.keys.pending(), "G");
+  ASSERT_TRUE(k.press(Qt::Key_N));
+  EXPECT_EQ(k.commands(), "section.knowledge.alt");
+
+  ASSERT_TRUE(k.press(Qt::Key_G));
+  QSignalSpy alt(&k.keys, &KeyRouter::altHeldChanged);
+  k.press(Qt::Key_Alt);
+  k.keys.eventFilter(&k.window, &away);
+  EXPECT_TRUE(k.keys.pending().isEmpty());
+  ASSERT_EQ(alt.size(), 2);
+  EXPECT_FALSE(alt.last().first().toBool());
+  k.keys.eventFilter(&k.window, &back);
+  EXPECT_FALSE(k.press(Qt::Key_N));
+  EXPECT_EQ(k.commands(), "section.knowledge.alt");
+
+  // An unfinished type-to-search decision cannot cross a window switch,
+  // including when the window manager did not deliver an Alt press.
+  k.keys.setHoldUnlive(true);
+  k.keys.setTypingHoldMs(150);
+  const QSignalSpy typed(&k.keys, &KeyRouter::typedText);
+  ASSERT_TRUE(k.press(Qt::Key_D, {}, false, "d"));
+  k.keys.eventFilter(&k.window, &away);
+  k.keys.eventFilter(&k.window, &back);
+  EXPECT_FALSE(k.press(Qt::Key_A, {}, false, "a"));
+  EXPECT_EQ(typed.size(), 0);
+  EXPECT_EQ(k.commands(), "section.knowledge.alt");
+}
+
+TEST(DesktopKeyboard, InterruptedOverrideCannotSwallowTheNextDeliberatePress) {
+  RoutedKeyboard k;
+  k.keys.setBindings({QVariantMap{{"id", "task.new"}, {"sequence", "Ctrl+N"}}});
+  QEvent away(QEvent::WindowDeactivate);
+  QEvent back(QEvent::WindowActivate);
+  ASSERT_TRUE(k.key(QEvent::ShortcutOverride, Qt::Key_N, Qt::ControlModifier));
+  k.keys.eventFilter(&k.window, &away);
+  k.keys.eventFilter(&k.window, &back);
+  EXPECT_TRUE(k.key(QEvent::KeyPress, Qt::Key_N, Qt::ControlModifier));
+  EXPECT_EQ(k.count(), 2);
+
+  // The keymap may consume a Qt shortcut without delivering its press.
+  EXPECT_FALSE(k.key(QEvent::ShortcutOverride, Qt::Key_N));
+  k.key(QEvent::KeyRelease, Qt::Key_N);
+  EXPECT_TRUE(k.key(QEvent::KeyPress, Qt::Key_N, Qt::ControlModifier));
+  EXPECT_TRUE(k.press(Qt::Key_N, Qt::ControlModifier, true));
+  EXPECT_EQ(k.count(), 3);
+  EXPECT_TRUE(k.press(Qt::Key_N, Qt::ControlModifier));
+  EXPECT_EQ(k.count(), 4);
+  EXPECT_FALSE(k.key(QEvent::ShortcutOverride, Qt::Key_N));
+  EXPECT_FALSE(k.key(QEvent::KeyPress, Qt::Key_A));
+  EXPECT_TRUE(k.key(QEvent::KeyPress, Qt::Key_N, Qt::ControlModifier));
+  EXPECT_EQ(k.count(), 5);
+}
+
+TEST(DesktopKeyboard, CyrillicShortcutRunsOncePerPressAndTheLatinChordStaysWithQt) {
+  RoutedKeyboard k;
+  k.keys.setBindings({QVariantMap{{"id", "task.new"}, {"sequence", "Ctrl+N"}}});
+  k.keys.setQtOwned({QStringLiteral("task.new")});
+  k.keys.setLayout(QStringLiteral("other"));
+  EXPECT_FALSE(k.press(Qt::Key_N, Qt::ControlModifier));
+  EXPECT_TRUE(k.commands().isEmpty());
+  constexpr int cyrillicTe = 0x0422;  // Т on the physical N key (ЙЦУКЕН)
+  EXPECT_TRUE(k.press(cyrillicTe, Qt::ControlModifier));
+  EXPECT_TRUE(k.press(cyrillicTe, Qt::ControlModifier, true));
+  EXPECT_EQ(k.commands(), "task.new");
+  EXPECT_TRUE(k.press(cyrillicTe, Qt::ControlModifier));
+  EXPECT_EQ(k.count(), 2);
 }
 
 TEST(WindowPlacement, KeepsNegativeCoordinatesAndDeliberateSpansButNotMissingDisplays) {

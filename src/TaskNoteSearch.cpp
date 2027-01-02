@@ -1,5 +1,6 @@
 #include "TaskNoteSearch.h"
 
+#include "diag/Trace.h"
 #include "local/IssueIndex.h"
 #include "notes/FindMatches.h"
 
@@ -52,7 +53,8 @@ void addMatch(QVariantMap& row, QStringView text, qsizetype at, qsizetype length
   row["excerpt"] = (start > lineStart ? QStringLiteral("…") : QString()) + window.toString().section(QLatin1Char('\n'), 0, 0).simplified();
 }
 
-QVariantList results(const QVector<Entry>& entries, const QString& profile, const QString& query, const QPromise<QVariantList>& job) {
+QVariantList results(const QVector<Entry>& entries, const QString& profile, const QString& query, const auto& job) {
+  const heap::trace::Span searchTime(heap::trace::Step::NotesSearch, entries.size());
   QVector<heap::notes::LiteralSearch> words;
   for(const auto& term : query.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
     words.emplaceBack().reset(term, Qt::CaseInsensitive);
@@ -152,40 +154,70 @@ void TaskNoteSearch::cancel() {
   }
 }
 
-void TaskNoteSearch::search(TaskModel* tasks, const QString& profile, const QString& query) {
+void TaskNoteSearch::search(TaskModel* tasks, const QString& profile, const QString& query, bool countOnly) {
   cancel();
   QVector<Entry> entries;
+  QStringList pending;
+  int count = 0;
   if(tasks && !profile.isEmpty()) {
     for(const Task& t : tasks->items()) {
-      if(!t.local.notes.isEmpty()) {
-        const auto key = displayTicketKey(t);
-        entries.append(
-            {t.id, key.isEmpty() ? t.id : key, t.title, t.local.notes, t.externalProvider, t.externalUrl, externalKeyOf(t), t.archived});
+      const auto& body = t.local.notes;
+      if(body.isEmpty()) {
+        continue;
       }
+      if(countOnly) {
+        // The collapsed group needs neither ticket identities nor previews.
+        // A non-space edge proves the note is not blank in constant time.
+        // Leave potentially long runs of whitespace to the worker.
+        if(!body.front().isSpace() || !body.back().isSpace()) {
+          ++count;
+        } else {
+          pending.append(body);
+        }
+        continue;
+      }
+      const auto key = displayTicketKey(t);
+      entries.append({t.id, key.isEmpty() ? t.id : key, t.title, body, t.externalProvider, t.externalUrl, externalKeyOf(t), t.archived});
     }
   }
-  if(entries.isEmpty()) {
-    emit ready({});
+  if(entries.isEmpty() && pending.isEmpty()) {
+    emit ready({}, count);
     return;
   }
   // Pass only implicitly shared strings to the worker. Neither a large
   // paste nor searching the end of a log should hold up the text field.
-  auto promise = std::make_shared<QPromise<QVariantList>>();
-  auto* watcher = new QFutureWatcher<QVariantList>(this);
+  auto promise = std::make_shared<QPromise<Result>>();
+  auto* watcher = new QFutureWatcher<Result>(this);
   m_current = watcher;
-  connect(watcher, &QFutureWatcher<QVariantList>::finished, this, [this, watcher] {
+  connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher] {
     watcher->deleteLater();
     if(watcher != m_current) {
       return;
     }
     m_current = nullptr;
-    emit ready(watcher->result());
+    const Result result = watcher->result();
+    emit ready(result.rows, result.count);
   });
   promise->start();
   watcher->setFuture(promise->future());
   QThreadPool::globalInstance()->start(
-      [promise, entries = std::move(entries), profile, query] {
-        promise->addResult(results(entries, profile, query, *promise));
+      [promise, entries = std::move(entries), pending = std::move(pending), count, profile, query] {
+        Result result;
+        if(!entries.isEmpty()) {
+          result.rows = results(entries, profile, query, *promise);
+          result.count = static_cast<int>(result.rows.size());
+        } else {
+          result.count = count;
+          for(const auto& body : pending) {
+            if(promise->isCanceled()) {
+              break;
+            }
+            if(!QStringView(body).trimmed().isEmpty()) {
+              ++result.count;
+            }
+          }
+        }
+        promise->addResult(std::move(result));
         promise->finish();
       },
       -1);

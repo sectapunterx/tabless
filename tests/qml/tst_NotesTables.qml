@@ -96,6 +96,32 @@ TestCase {
         compare(ed.text, "Before" + log);
     }
 
+    function test_log_paste_in_a_wider_column_preserves_prose_and_history() {
+        tc.setNotesPrefs({ textWidth: 480, codeWidth: 960, view: "rich" });
+        const original = "BeforeREPLACEAfter";
+        const nv = make(original);
+        const ed = editorOf(nv);
+        tryVerify(() => nv._cols.code > nv._cols.text);
+        const log = "[INFO] beginning\n[WARN] retry\n".repeat(80) + "[ERROR] src/net.cpp:42";
+        copyText(log);
+        ed.forceActiveFocus();
+        ed.select(6, 13);
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        const expected = "Before\n\n```log\n" + log + "\n```\n\nAfter";
+        compare(ed.text, expected);
+        compare(ed.cursorPosition, expected.indexOf("After"));
+        tryVerify(() => ed.positionToRectangle(expected.indexOf("After")).y > 600);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, original);
+        keyClick(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier);
+        compare(ed.text, expected);
+        ed.cursorPosition = ed.length;
+        keyClick(Qt.Key_X);
+        compare(ed.text, expected + "x");
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, expected);
+    }
+
     function test_log_inside_code_is_not_wrapped_again() {
         const nv = make("```sh\n\n```");
         const ed = editorOf(nv);
@@ -127,7 +153,9 @@ TestCase {
         const nv = make("Before");
         const ed = editorOf(nv);
         copyText("Name\tType\nid\tint\n");
-        compare(AppController.clipboardTableMarkdown(), "| Name | Type |\n| --- | --- |\n| id | int |");
+        const snapshot = AppController.clipboardNotePaste();
+        compare(snapshot.text, "Name\tType\nid\tint\n");
+        compare(snapshot.table, "| Name | Type |\n| --- | --- |\n| id | int |");
         ed.forceActiveFocus();
         ed.cursorPosition = ed.text.length;
         keyClick(Qt.Key_V, Qt.ControlModifier);
@@ -144,7 +172,7 @@ TestCase {
         const nv = make("x");
         const ed = editorOf(nv);
         copyText("int\tfoo;\nchar\tbar;");
-        compare(AppController.clipboardTableMarkdown(), "");
+        compare(AppController.clipboardNotePaste().table, "");
         ed.forceActiveFocus();
         ed.cursorPosition = 1;
         keyClick(Qt.Key_V, Qt.ControlModifier);
@@ -172,7 +200,7 @@ TestCase {
         const nv = make("x");
         const ed = editorOf(nv);
         copyText("just words $5 and $6");
-        compare(AppController.clipboardTableMarkdown(), "");
+        compare(AppController.clipboardNotePaste().table, "");
         ed.forceActiveFocus();
         ed.cursorPosition = 1;
         keyClick(Qt.Key_V, Qt.ControlModifier);
@@ -183,6 +211,53 @@ TestCase {
         ed.cursorPosition = 1;
         keyClick(Qt.Key_V, Qt.ControlModifier | Qt.ShiftModifier);
         compare(ed.text, "ya\tb\nc\td");
+    }
+
+    function test_undo_after_typing_keeps_the_pasted_line() {
+        const nv = make("");
+        const ed = editorOf(nv);
+        const line = "x".repeat(32761) + "token-9";
+        copyText(line);
+        ed.forceActiveFocus();
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        verify(ed.text === line);
+        keyClick("x");
+        verify(ed.text === line + "x");
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        verify(ed.text === line, "Undo should remove only the last keystroke");
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, "");
+        keySequence(StandardKey.Redo);
+        verify(ed.text === line);
+        keySequence(StandardKey.Redo);
+        verify(ed.text === line + "x");
+    }
+
+    function test_paste_replaces_a_selection_literally_and_preserves_the_suffix() {
+        const nv = make("left slot right");
+        const ed = editorOf(nv);
+        for (const plain of ["https://docs.example/id", "key\tvalue\r\n".repeat(501) + "last"]) {
+            AppController.copyToClipboard(plain);
+            ed.forceActiveFocus();
+            ed.select(5, 9);
+            keyClick(Qt.Key_V, Qt.ControlModifier);
+            const inserted = plain.replace(/\r\n/g, "\n");
+            compare(ed.text, "left " + inserted + " right");
+            compare(ed.cursorPosition, 5 + inserted.length);
+            keyClick(Qt.Key_Z, Qt.ControlModifier);
+            compare(ed.text, "left slot right");
+        }
+    }
+
+    function test_tab_separated_log_takes_precedence_over_a_table() {
+        const nv = make("");
+        const ed = editorOf(nv);
+        const log = "INFO\tstarting\nWARN\tretry\nERROR\tstopped";
+        AppController.copyToClipboard(log);
+        compare(AppController.clipboardNotePaste().table, "");
+        ed.forceActiveFocus();
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        compare(ed.text, "```log\n" + log + "\n```\n");
     }
 
     function test_paste_works_in_split_and_edit() {

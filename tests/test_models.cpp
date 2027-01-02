@@ -186,6 +186,7 @@ TEST(TaskModelMutate, SetArchivedGuards) {
 TEST(TaskModelBlockedStuck, MembershipEqualSetAndUnionClear) {
   TaskModel m;
   m.reset({mkTask(QStringLiteral("T1")), mkTask(QStringLiteral("T2")), mkTask(QStringLiteral("T3"))});
+  const auto snapshot = m.items();
 
   QSignalSpy chg(&m, &QAbstractItemModel::dataChanged);
   m.setBlockedStuckIds({QStringLiteral("T2")});
@@ -202,6 +203,7 @@ TEST(TaskModelBlockedStuck, MembershipEqualSetAndUnionClear) {
   m.setBlockedStuckIds({});
   EXPECT_FALSE(m.data(m.index(1, 0), TaskModel::BlockedStuckRole).toBool());
   EXPECT_EQ(chg.count(), 2);
+  EXPECT_EQ(m.items().constData(), snapshot.constData()) << "badge changes must not copy a shared task list";
 }
 
 TEST(TaskModelBlockedStuck, UnknownOnlyIdEmitsNothing) {

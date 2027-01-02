@@ -81,7 +81,7 @@ Popup {
     function _moveTo(d) {
         d = pop._clamp(d);
         pop._stickyDay = 0;
-        if (!dateEntry.activeFocus) dateEntry.clear();
+        if (pop._body && !pop._body.entry.activeFocus) pop._body.entry.clear();
         if (!pop._inRange(d)) return;
         pop.selected = d;
         pop._month = d.getMonth();
@@ -179,11 +179,15 @@ Popup {
         minute = timed === true ? seed.getMinutes() : 0;
         _stickyDay = 0;
         _inTimes = false;
-        dateEntry.clear();
         if (anchor !== undefined && anchor !== null)
             parent = anchor;
+        // Build against the final month and anchor. Callers position this
+        // popup as soon as openAt returns and can immediately send a key.
+        bodyLoader.active = true;
+        if (!pop._body) return;
+        pop._body.entry.clear();
         open();
-        keyCatcher.forceActiveFocus();
+        pop._body.gridFocus.forceActiveFocus();
     }
 
     modal: true
@@ -205,7 +209,20 @@ Popup {
     }
     background: PopupSurface {}
 
-    contentItem: RowLayout {
+    // The shell and Today own several pickers. Keep the date API available
+    // while closed, and reuse the whole grid after the first request.
+    onAboutToShow: bodyLoader.active = true
+    readonly property DateBody _body: bodyLoader.item as DateBody
+    contentItem: Loader {
+        id: bodyLoader
+        active: false
+        focus: true
+        sourceComponent: DateBody {}
+    }
+
+    component DateBody: RowLayout {
+        readonly property alias entry: dateEntry
+        readonly property alias gridFocus: keyCatcher
         spacing: pop.padding
 
         ColumnLayout {

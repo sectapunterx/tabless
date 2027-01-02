@@ -3,19 +3,6 @@
 // Pure helpers for the small motions (APP-167), so the rules are testable
 // without a clock: callers pass `now`.
 
-// Use the user's sidebar order. A hidden section or a change of mode in
-// the same section has no direction, so the view only fades.
-function viewDirection(from, to, sections) {
-    function index(view) {
-        if (view === "settings") return sections.length;
-        const key = view === "board" || view === "list" ? "tasks"
-            : ["day", "week", "month"].indexOf(view) >= 0 ? "calendar" : view;
-        return sections.findIndex(s => s.visible && s.id === key);
-    }
-    const a = index(from), b = index(to);
-    return a < 0 || b < 0 ? 0 : Math.sign(b - a);
-}
-
 function matchesOrigin(item, key) {
     return !!item && (!key || item.returnKey === key);
 }

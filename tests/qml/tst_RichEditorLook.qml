@@ -76,15 +76,16 @@ TestCase {
     function test_slash_on_an_empty_line_opens_the_insert_menu() {
         const nv = richNotes(note("Slash probe", "words\n"));
         const ed = findChild(nv, "notesEditor");
-        const menu = findChild(nv, "notes-slash-menu");
-        verify(menu !== null, "no insert menu in the rich editor");
+        compare(findChild(nv, "notes-slash-menu"), null);
         ed.forceActiveFocus();
         ed.cursorPosition = 3;
         keyClick(Qt.Key_Slash);
         compare(ed.text, "wor/ds\n", "inside a line it is a character");
-        verify(!menu.opened);
+        compare(findChild(nv, "notes-slash-menu"), null);
         ed.cursorPosition = ed.length;
         keyClick(Qt.Key_Slash);
+        const menu = findChild(nv, "notes-slash-menu");
+        verify(menu !== null, "no insert menu in the rich editor");
         tryVerify(() => menu.opened, 1000, "the menu did not open on the empty line: " + JSON.stringify(ed.text) + " at " + ed.cursorPosition);
         findChild(menu, "md-slash-check").triggered();
         tryVerify(() => !menu.opened);
@@ -149,6 +150,23 @@ TestCase {
         compare(fig.length, 1, "no picture drawn");
         const imgLine = ed.positionToRectangle(ed.text.indexOf("!["));
         verify(fig[0].height > 0 && fig[0].y + fig[0].height <= imgLine.y, "the picture is not above its caption");
+    }
+
+    function test_copy_fenced_code_includes_lines_outside_the_viewport() {
+        const body = "const tag = \"<b>raw</b>\";\n\n" + "  next();\n".repeat(120) + "\treturn 0;";
+        const nv = richNotes(note("Copy probe", "Before\n\n```cpp\n" + body + "\n```\nAfter"));
+        const ed = findChild(nv, "notesEditor");
+        ed.cursorPosition = 0;
+        tryVerify(() => ed.contentHeight > nv.height && decorated(nv, "md-live-code-copy").length === 1);
+        const copy = decorated(nv, "md-live-code-copy")[0];
+        const previous = AppController.clipboardPlainText();
+        try {
+            mouseClick(copy);
+            tryCompare(copy, "copied", true);
+            compare(AppController.clipboardPlainText(), body);
+        } finally {
+            AppController.copyToClipboard(previous);
+        }
     }
 
     // a-02 (task document): its text at 1.65.

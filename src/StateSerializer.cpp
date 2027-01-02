@@ -2,6 +2,7 @@
 #include "StateSerializer.h"
 
 #include "board/ColumnCategory.h"
+#include "diag/Trace.h"
 
 #include <QColor>
 #include <QHash>
@@ -13,8 +14,11 @@
 
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 namespace heap::state {
+
+using Qt::Literals::StringLiterals::operator""_L1;
 
 namespace {
 
@@ -58,18 +62,17 @@ QJsonArray labelsToJson(const QVector<Label>& labels) {
   QJsonArray a;
   for(const Label& l : labels) {
     QJsonObject o;
-    o["id"] = l.id;
-    o["color"] = l.color;
+    o.insert("color"_L1, l.color);
+    o.insert("id"_L1, l.id);
     a.append(o);
   }
   return a;
 }
 
-// The keys of `o` this build does not read (PLAT-15). Each object type that
-// carries an `extra` lists every key its toJson writes and its fromJson reads,
-// legacy ones included; anything else comes back on the next save. A key added
-// to a toJson must be listed too, or a stale copy of it would return from
-// `extra` whenever the new code omits it at its default.
+// The keys of `o` this build does not read (PLAT-15). Callers list every key
+// their writer emits and their reader consumes, legacy ones included. Otherwise
+// a stale value could return from `extra` when the writer omits a default.
+// taskFromJson collects its unknown keys directly while reading the task.
 QJsonObject unknownKeys(const QJsonObject& o, const QSet<QString>& known) {
   QJsonObject out;
   for(auto it = o.constBegin(); it != o.constEnd(); ++it) {
@@ -85,7 +88,7 @@ QVector<Label> labelsFromJson(const QJsonArray& a) {
   out.reserve(a.size());
   for(const auto& it : a) {
     const QJsonObject o = it.toObject();
-    out.append(Label{o["id"].toString(), o["color"].toString()});
+    out.append(Label{o["id"_L1].toString(), o["color"_L1].toString()});
   }
   return out;
 }
@@ -94,8 +97,8 @@ QJsonArray linksToJson(const QVector<TaskLink>& links) {
   QJsonArray a;
   for(const TaskLink& l : links) {
     QJsonObject o;
-    o["type"] = l.type;
-    o["targetId"] = l.targetId;
+    o.insert("targetId"_L1, l.targetId);
+    o.insert("type"_L1, l.type);
     a.append(o);
   }
   return a;
@@ -106,7 +109,7 @@ QVector<TaskLink> linksFromJson(const QJsonArray& a) {
   out.reserve(a.size());
   for(const auto& it : a) {
     const QJsonObject o = it.toObject();
-    out.append(TaskLink{o["type"].toString(), o["targetId"].toString()});
+    out.append(TaskLink{o["type"_L1].toString(), o["targetId"_L1].toString()});
   }
   return out;
 }
@@ -115,10 +118,10 @@ QJsonArray attachmentsToJson(const QVector<Attachment>& xs) {
   QJsonArray a;
   for(const Attachment& x : xs) {
     QJsonObject o;
-    o["id"] = x.id;
-    o["name"] = x.name;
-    o["size"] = static_cast<double>(x.size);
-    o["mime"] = x.mime;
+    o.insert("id"_L1, x.id);
+    o.insert("mime"_L1, x.mime);
+    o.insert("name"_L1, x.name);
+    o.insert("size"_L1, static_cast<double>(x.size));
     a.append(o);
   }
   return a;
@@ -129,7 +132,8 @@ QVector<Attachment> attachmentsFromJson(const QJsonArray& a) {
   out.reserve(a.size());
   for(const auto& it : a) {
     const QJsonObject o = it.toObject();
-    out.append(Attachment{o["id"].toString(), o["name"].toString(), static_cast<qint64>(o["size"].toDouble(0)), o["mime"].toString()});
+    out.append(
+        Attachment{o["id"_L1].toString(), o["name"_L1].toString(), static_cast<qint64>(o["size"_L1].toDouble(0)), o["mime"_L1].toString()});
   }
   return out;
 }
@@ -258,208 +262,192 @@ ExternalMeta externalMetaFromJson(const QJsonObject& o) {
 
 QJsonObject taskToJson(const Task& t) {
   // Unknown keys first, so every key this build owns overwrites a stale copy.
+  // Insert the common fields in key order. QJsonObject keeps them sorted, so
+  // a local task doesn't have to shift previous entries on each insertion.
   QJsonObject o = t.extra;
-  o["id"] = t.id;
-  if(!t.formerIds.isEmpty()) {
-    o["formerIds"] = QJsonArray::fromStringList(t.formerIds);
+  o.insert("archived"_L1, t.archived);
+  if(!t.assignee.isEmpty()) {
+    o.insert("assignee"_L1, t.assignee);
   }
-  o["title"] = t.title;
-  o["desc"] = t.desc;
-  o["priority"] = t.priority;
-  o["status"] = t.status;
-  o["branch"] = t.branch;
-  o["statusChangedAt"] = dtToStr(t.statusChangedAt);
-  o["archived"] = t.archived;
-  // Scheduling (HEAP-115) — omitted when unset so an undated task's JSON stays
-  // as small as it was when `deadline` was a bare date.
-  if(t.scheduledAt.isValid()) {
-    o["scheduledAt"] = dtToStr(t.scheduledAt);
+  if(!t.attachments.isEmpty()) {
+    o.insert("attachments"_L1, attachmentsToJson(t.attachments));
   }
+  o.insert("branch"_L1, t.branch);
+  o.insert("desc"_L1, t.desc);
   if(t.dueAt.isValid()) {
-    o["dueAt"] = dtToStr(t.dueAt);
-  }
-  if(t.scheduledHasTime) {
-    o["scheduledHasTime"] = true;
+    o.insert("dueAt"_L1, dtToStr(t.dueAt));
   }
   if(t.dueHasTime) {
-    o["dueHasTime"] = true;
-  }
-  // Time tracking (HEAP-78) — omitted when zero/stopped so untimed task JSON
-  // stays byte-identical.
-  if(t.trackedSeconds > 0) {
-    o["trackedSeconds"] = t.trackedSeconds;
-  }
-  if(t.timerStartedAt.isValid()) {
-    o["timerStartedAt"] = dtToStr(t.timerStartedAt);
-  }
-  // Recurrence (HEAP-77) — omitted for non-recurring tasks.
-  if(!t.recurrence.isEmpty()) {
-    o["recurrence"] = t.recurrence;
-  }
-  // Tracker-sync link — only emitted for synced tasks so locally-created
-  // task JSON stays byte-identical to before HEAP-74.
-  if(!t.externalId.isEmpty()) {
-    o["externalId"] = t.externalId;
-    o["externalUrl"] = t.externalUrl;
-    o["externalProvider"] = t.externalProvider;
-  }
-  // Planning fields (HEAP-124).
-  if(!t.labels.isEmpty()) {
-    o["labels"] = labelsToJson(t.labels);
-  }
-  if(t.scheduledMinutes > 0) {
-    o[QStringLiteral("scheduledMinutes")] = t.scheduledMinutes;
+    o.insert("dueHasTime"_L1, true);
   }
   if(t.estimateMinutes > 0) {
-    o["estimateMinutes"] = t.estimateMinutes;
+    o.insert("estimateMinutes"_L1, t.estimateMinutes);
   }
-  if(t.someday) {
-    o["someday"] = true;
+  // The sync link is optional. Metadata can exist independently of it.
+  if(!t.externalId.isEmpty()) {
+    o.insert("externalId"_L1, t.externalId);
+    o.insert("externalProvider"_L1, t.externalProvider);
+    o.insert("externalUrl"_L1, t.externalUrl);
   }
-  if(!t.assignee.isEmpty()) {
-    o["assignee"] = t.assignee;
-  }
-  // Tracker metadata (HEAP-117) — omitted entirely for a local task, so its
-  // JSON stays byte-identical to before.
   const QJsonObject meta = externalMetaToJson(t.externalMeta);
   if(!meta.isEmpty()) {
-    o["externalMeta"] = meta;
+    o.insert("externalMeta"_L1, meta);
   }
-  // Board ordering + dependencies (schema v5). Omitted at their defaults so a
-  // task that has never been reordered or linked keeps the JSON it had before.
-  if(t.rank != 0.0) {
-    o["rank"] = t.rank;
+  if(!t.formerIds.isEmpty()) {
+    o.insert("formerIds"_L1, QJsonArray::fromStringList(t.formerIds));
+  }
+  o.insert("id"_L1, t.id);
+  if(!t.labels.isEmpty()) {
+    o.insert("labels"_L1, labelsToJson(t.labels));
   }
   if(!t.links.isEmpty()) {
-    o["links"] = linksToJson(t.links);
+    o.insert("links"_L1, linksToJson(t.links));
   }
-  // Attachments (schema v11) — optional: a file without the key simply has
-  // none, and a task with none keeps the JSON it had before.
-  if(!t.attachments.isEmpty()) {
-    o["attachments"] = attachmentsToJson(t.attachments);
-  }
-  // The local layer (schema v12, APP-244) — omitted while empty.
+  // The local layer (schema v12, APP-244) is omitted while empty.
   if(!heap::local::isEmpty(t.local)) {
-    o["local"] = heap::local::toJson(t.local, /*compact=*/true);
+    o.insert("local"_L1, heap::local::toJson(t.local, /*compact=*/true));
+  }
+  o.insert("priority"_L1, t.priority);
+  if(t.rank != 0.0) {
+    o.insert("rank"_L1, t.rank);
+  }
+  if(!t.recurrence.isEmpty()) {
+    o.insert("recurrence"_L1, t.recurrence);
+  }
+  if(t.scheduledAt.isValid()) {
+    o.insert("scheduledAt"_L1, dtToStr(t.scheduledAt));
+  }
+  if(t.scheduledHasTime) {
+    o.insert("scheduledHasTime"_L1, true);
+  }
+  if(t.scheduledMinutes > 0) {
+    o.insert("scheduledMinutes"_L1, t.scheduledMinutes);
+  }
+  if(t.someday) {
+    o.insert("someday"_L1, true);
+  }
+  o.insert("status"_L1, t.status);
+  o.insert("statusChangedAt"_L1, dtToStr(t.statusChangedAt));
+  if(t.timerStartedAt.isValid()) {
+    o.insert("timerStartedAt"_L1, dtToStr(t.timerStartedAt));
+  }
+  o.insert("title"_L1, t.title);
+  if(t.trackedSeconds > 0) {
+    o.insert("trackedSeconds"_L1, t.trackedSeconds);
   }
   return o;
 }
 
 Task taskFromJson(const QJsonObject& o) {
   Task t;
-  const auto strOf = [&o](QLatin1StringView k) -> QString {
-    if(const QJsonValue v = o.value(k); v.isString()) {
-      return v.toString();
+  QJsonArray formerIds;
+  QString deadline;
+  bool legacyHasTime = false;
+  bool splitTime = false;
+  // We have to visit every key for pass-through anyway. Read the fields in
+  // that same pass, including the legacy keys that must never enter extra.
+  for(auto it = o.constBegin(); it != o.constEnd(); ++it) {
+    const QString key = it.key();
+    const auto value = it.value();
+    if(key == "id"_L1) {
+      t.id = value.toString();
+    } else if(key == "title"_L1) {
+      t.title = value.toString();
+    } else if(key == "desc"_L1) {
+      t.desc = value.toString();
+    } else if(key == "priority"_L1) {
+      t.priority = value.toString();
+    } else if(key == "status"_L1) {
+      t.status = value.toString();
+    } else if(key == "branch"_L1) {
+      t.branch = value.toString();
+    } else if(key == "statusChangedAt"_L1) {
+      // Missing stays missing. Guessing "now" makes the recap count old
+      // tasks as closed today and the next save makes that guess permanent.
+      t.statusChangedAt = dtFromStr(value.toString());
+    } else if(key == "archived"_L1) {
+      t.archived = value.toBool();
+    } else if(key == "scheduledAt"_L1) {
+      t.scheduledAt = dtFromStr(value.toString());
+    } else if(key == "dueAt"_L1) {
+      t.dueAt = dtFromStr(value.toString());
+    } else if(key == "scheduledHasTime"_L1) {
+      splitTime = true;
+      t.scheduledHasTime = value.toBool();
+    } else if(key == "dueHasTime"_L1) {
+      splitTime = true;
+      t.dueHasTime = value.toBool();
+    } else if(key == "trackedSeconds"_L1) {
+      t.trackedSeconds = value.toInt();
+    } else if(key == "labels"_L1) {
+      t.labels = labelsFromJson(value.toArray());
+    } else if(key == "estimateMinutes"_L1) {
+      t.estimateMinutes = value.toInt();
+    } else if(key == "scheduledMinutes"_L1) {
+      t.scheduledMinutes = qBound(0, value.toInt(), 1440);
+    } else if(key == "rank"_L1) {
+      t.rank = value.toDouble();
+    } else if(key == "local"_L1) {
+      if(value.isObject()) {
+        t.local = heap::local::fromJson(value.toObject());
+      }
+    } else if(key == "timerStartedAt"_L1) {
+      t.timerStartedAt = dtFromStr(value.toString());
+    } else if(key == "recurrence"_L1) {
+      t.recurrence = value.toString();
+    } else if(key == "externalId"_L1) {
+      t.externalId = value.toString();
+    } else if(key == "externalUrl"_L1) {
+      t.externalUrl = value.toString();
+    } else if(key == "externalProvider"_L1) {
+      t.externalProvider = value.toString();
+    } else if(key == "externalMeta"_L1) {
+      if(value.isObject()) {
+        t.externalMeta = externalMetaFromJson(value.toObject());
+      }
+    } else if(key == "someday"_L1) {
+      t.someday = value.toBool();
+    } else if(key == "assignee"_L1) {
+      t.assignee = value.toString();
+    } else if(key == "links"_L1) {
+      t.links = linksFromJson(value.toArray());
+    } else if(key == "attachments"_L1) {
+      t.attachments = attachmentsFromJson(value.toArray());
+    } else if(key == "formerIds"_L1) {
+      formerIds = value.toArray();
+    } else if(key == "deadline"_L1) {
+      deadline = value.toString();
+    } else if(key == "hasTime"_L1) {
+      legacyHasTime = value.toBool();
+    } else {
+      t.extra.insert(key, value);
     }
-    return {};
-  };
-  const auto dtOf = [&o](QLatin1StringView k) -> QDateTime {
-    if(const QJsonValue v = o.value(k); v.isString()) {
-      return dtFromStr(v.toString());
-    }
-    return {};
-  };
-  t.id = strOf(QLatin1StringView("id"));
-  for(const auto& item : o.value(QStringLiteral("formerIds")).toArray()) {
+  }
+
+  // The id can follow formerIds. Keep the first occurrence of each old key.
+  for(const auto& item : std::as_const(formerIds)) {
     const auto previous = item.toString();
     if(!previous.isEmpty() && previous != t.id && !t.formerIds.contains(previous)) {
       t.formerIds.append(previous);
     }
   }
-  t.title = strOf(QLatin1StringView("title"));
-  t.desc = strOf(QLatin1StringView("desc"));
-  t.priority = strOf(QLatin1StringView("priority"));
-  t.status = strOf(QLatin1StringView("status"));
-  t.branch = strOf(QLatin1StringView("branch"));
-  // Missing stays missing: stamping the load time made every such task
-  // "closed today" in the week recap after each restart, and the first save
-  // made the guess permanent (dogfood 2026-10-19). A tracker card gets the
-  // real time from the tracker on its next sync.
-  t.statusChangedAt = dtOf(QLatin1StringView("statusChangedAt"));
-  t.archived = o.value(QLatin1StringView("archived")).toBool(false);
-  t.scheduledAt = dtOf(QLatin1StringView("scheduledAt"));
-  t.dueAt = dtOf(QLatin1StringView("dueAt"));
-  if(o.contains(QLatin1StringView("dueHasTime")) || o.contains(QLatin1StringView("scheduledHasTime"))) {
-    t.scheduledHasTime = t.scheduledAt.isValid() && o.value(QLatin1StringView("scheduledHasTime")).toBool(false);
-    t.dueHasTime = t.dueAt.isValid() && o.value(QLatin1StringView("dueHasTime")).toBool(false);
+  // Imports carry no migration ladder. Either modern flag takes precedence
+  // over schema ≤ 9's shared hasTime, even when explicitly false.
+  if(splitTime) {
+    t.scheduledHasTime = t.scheduledHasTime && t.scheduledAt.isValid();
+    t.dueHasTime = t.dueHasTime && t.dueAt.isValid();
   } else {
-    // A profile exported by a schema ≤ 9 build: imports carry no ladder.
-    applyLegacyHasTime(t, o.value(QLatin1StringView("hasTime")).toBool(false));
+    applyLegacyHasTime(t, legacyHasTime);
   }
-  // Legacy bare-date deadline (schema ≤ 3, and any profile exported by an older
-  // build). state.json itself is migrated by migrateState() before it reaches
-  // here; this covers imports, which carry no schema ladder.
-  if(!t.scheduledAt.isValid() && !t.dueAt.isValid()) {
-    const QString dl = strOf(QLatin1StringView("deadline"));
-    if(!dl.isEmpty()) {
-      const QDate legacy = QDate::fromString(dl, Qt::ISODate);
-      if(legacy.isValid()) {
-        t.scheduledAt = QDateTime(legacy, QTime(0, 0));
-        t.dueAt = t.scheduledAt;
-        t.scheduledHasTime = false;
-        t.dueHasTime = false;
-      }
+  if(!t.scheduledAt.isValid() && !t.dueAt.isValid() && !deadline.isEmpty()) {
+    const QDate legacy = QDate::fromString(deadline, Qt::ISODate);
+    if(legacy.isValid()) {
+      t.scheduledAt = QDateTime(legacy, QTime(0, 0));
+      t.dueAt = t.scheduledAt;
+      t.scheduledHasTime = false;
+      t.dueHasTime = false;
     }
   }
-  t.trackedSeconds = o.value(QLatin1StringView("trackedSeconds")).toInt(0);
-  t.timerStartedAt = dtOf(QLatin1StringView("timerStartedAt"));
-  t.recurrence = strOf(QLatin1StringView("recurrence"));
-  t.externalId = strOf(QLatin1StringView("externalId"));
-  t.externalUrl = strOf(QLatin1StringView("externalUrl"));
-  t.externalProvider = strOf(QLatin1StringView("externalProvider"));
-  if(const QJsonValue v = o.value(QLatin1StringView("labels")); v.isArray()) {
-    t.labels = labelsFromJson(v.toArray());
-  }
-  t.estimateMinutes = o.value(QLatin1StringView("estimateMinutes")).toInt(0);
-  t.scheduledMinutes = qBound(0, o.value(QStringLiteral("scheduledMinutes")).toInt(), 1440);
-  t.someday = o.value(QLatin1StringView("someday")).toBool(false);
-  t.assignee = strOf(QLatin1StringView("assignee"));
-  if(const QJsonValue v = o.value(QLatin1StringView("externalMeta")); v.isObject()) {
-    t.externalMeta = externalMetaFromJson(v.toObject());
-  }
-  t.rank = o.value(QLatin1StringView("rank")).toDouble(0.0);
-  if(const QJsonValue v = o.value(QLatin1StringView("links")); v.isArray()) {
-    t.links = linksFromJson(v.toArray());
-  }
-  if(const QJsonValue v = o.value(QLatin1StringView("attachments")); v.isArray()) {
-    t.attachments = attachmentsFromJson(v.toArray());
-  }
-  if(const QJsonValue v = o.value(QLatin1StringView("local")); v.isObject()) {
-    t.local = heap::local::fromJson(v.toObject());
-  }
-  static const QSet<QString> kKnown = {QStringLiteral("id"),
-                                       QStringLiteral("title"),
-                                       QStringLiteral("desc"),
-                                       QStringLiteral("priority"),
-                                       QStringLiteral("status"),
-                                       QStringLiteral("branch"),
-                                       QStringLiteral("statusChangedAt"),
-                                       QStringLiteral("archived"),
-                                       QStringLiteral("scheduledAt"),
-                                       QStringLiteral("dueAt"),
-                                       QStringLiteral("scheduledHasTime"),
-                                       QStringLiteral("dueHasTime"),
-                                       QStringLiteral("trackedSeconds"),
-                                       QStringLiteral("timerStartedAt"),
-                                       QStringLiteral("recurrence"),
-                                       QStringLiteral("externalId"),
-                                       QStringLiteral("externalUrl"),
-                                       QStringLiteral("externalProvider"),
-                                       QStringLiteral("labels"),
-                                       QStringLiteral("estimateMinutes"),
-                                       QStringLiteral("scheduledMinutes"),
-                                       QStringLiteral("someday"),
-                                       QStringLiteral("assignee"),
-                                       QStringLiteral("externalMeta"),
-                                       QStringLiteral("rank"),
-                                       QStringLiteral("links"),
-                                       QStringLiteral("attachments"),
-                                       QStringLiteral("local"),
-                                       QStringLiteral("formerIds"),
-                                       // Read, never written: schema ≤ 3 and ≤ 9.
-                                       QStringLiteral("deadline"),
-                                       QStringLiteral("hasTime")};
-  t.extra = unknownKeys(o, kKnown);
   return t;
 }
 
@@ -613,43 +601,43 @@ static QString vaultSourceId(const QString& source) {
 
 QJsonObject noteToJson(const Note& n) {
   QJsonObject o;
-  o["id"] = n.id;
-  o["title"] = n.title;
-  o["folder"] = n.folder;
-  o["body"] = n.body;
-  o["pinned"] = n.pinned;
-  o["created"] = dtToStr(n.created);
-  o["updated"] = dtToStr(n.updated);
+  o.insert("body"_L1, n.body);
+  o.insert("created"_L1, dtToStr(n.created));
+  o.insert("folder"_L1, n.folder);
+  if(!n.frontmatter.isEmpty()) {
+    o.insert("frontmatter"_L1, n.frontmatter);
+  }
+  o.insert("id"_L1, n.id);
+  o.insert("pinned"_L1, n.pinned);
+  o.insert("title"_L1, n.title);
+  o.insert("updated"_L1, dtToStr(n.updated));
   // Optional, written only when set: a note that never met a vault folder
   // keeps the shape it always had.
-  if(!n.vaultPath.isEmpty()) {
-    o["vaultPath"] = n.vaultPath;
-  }
   if(!n.vaultHash.isEmpty()) {
-    o["vaultHash"] = n.vaultHash;
+    o.insert("vaultHash"_L1, n.vaultHash);
+  }
+  if(!n.vaultPath.isEmpty()) {
+    o.insert("vaultPath"_L1, n.vaultPath);
   }
   if(const QString source = vaultSourceId(n.vaultSource); !source.isEmpty()) {
-    o["vaultSource"] = source;
-  }
-  if(!n.frontmatter.isEmpty()) {
-    o["frontmatter"] = n.frontmatter;
+    o.insert("vaultSource"_L1, source);
   }
   return o;
 }
 
 Note noteFromJson(const QJsonObject& o) {
   Note n;
-  n.id = o["id"].toString();
-  n.title = o["title"].toString();
-  n.folder = o["folder"].toString();
-  n.body = o["body"].toString();
-  n.pinned = o["pinned"].toBool();
-  n.created = dtFromStr(o["created"].toString());
-  n.updated = dtFromStr(o["updated"].toString());
-  n.vaultPath = o["vaultPath"].toString();
-  n.vaultHash = o["vaultHash"].toString();
-  n.vaultSource = vaultSourceId(o["vaultSource"].toString());
-  n.frontmatter = o["frontmatter"].toString();
+  n.id = o["id"_L1].toString();
+  n.title = o["title"_L1].toString();
+  n.folder = o["folder"_L1].toString();
+  n.body = o["body"_L1].toString();
+  n.pinned = o["pinned"_L1].toBool();
+  n.created = dtFromStr(o["created"_L1].toString());
+  n.updated = dtFromStr(o["updated"_L1].toString());
+  n.vaultPath = o["vaultPath"_L1].toString();
+  n.vaultHash = o["vaultHash"_L1].toString();
+  n.vaultSource = vaultSourceId(o["vaultSource"_L1].toString());
+  n.frontmatter = o["frontmatter"_L1].toString();
   return n;
 }
 
@@ -845,6 +833,7 @@ QVariantList statusesFromJson(const QJsonArray& a) {
 // ───────────────── Profile ─────────────────
 
 QJsonObject profileToJson(const Profile& p) {
+  const heap::trace::Span writeTime(heap::trace::Step::ProfileWrite, p.tasks.size());
   // Unknown keys first, so every key this build owns overwrites a stale copy.
   QJsonObject o = p.extra;
   o["id"] = p.id;
@@ -908,6 +897,7 @@ QJsonObject profileToJson(const Profile& p) {
 }
 
 Profile profileFromJson(const QJsonObject& o, QVector<CalEvent>* outLegacyEvents) {
+  const heap::trace::Span readTime(heap::trace::Step::ProfileRead);
   Profile p;
   p.id = o["id"].toString();
   p.name = o["name"].toString();

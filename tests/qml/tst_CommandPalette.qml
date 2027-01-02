@@ -102,6 +102,10 @@ TestCase {
     // One swapped or missing letter still finds it.
     function test_typos_are_tolerated() {
         const cp = make('import TodoCpp; CommandPalette { }');
+        compare(cp._fuzzyScore("reivew", "review"), 40, "one swap");
+        compare(cp._fuzzyScore("reiew", "review"), 40, "one missing character");
+        compare(cp._fuzzyScore("revxiew", "review"), 40, "one extra character");
+        compare(cp._fuzzyScore("reviёw", "review"), 40, "mixed layout substitution");
         verify(cp._fuzzyScore("kubrenetes", "Kubernetes ingress") >= 0, "transposition");
         verify(cp._fuzzyScore("kubernets", "Kubernetes ingress") >= 0, "deletion");
         verify(cp._fuzzyScore("ingres", "Kubernetes ingress") >= 0, "prefix");
@@ -269,6 +273,33 @@ TestCase {
         d.title = title;
         verify(AppController.saveTask(d));
         return d.id;
+    }
+
+    function test_only_recent_local_tasks_need_a_snapshot_and_typing_finds_the_rest() {
+        const saved = AppController.appSettingsJson;
+        const id = _probeTask("palprobe startpoint");
+        const other = _probeTask("palprobe endtarget");
+        const cp = make('import TodoCpp; CommandPalette { }');
+        const owner = AppController.activeProfileId;
+        try {
+            cp._remember({ kind: "task", profileId: owner, taskId: id });
+            cp.openWith("");
+            tryCompare(cp, "opened", true);
+            const local = cp._entries.filter(e => e.kind === "task" && e.profileId === owner);
+            verify(local.some(e => e.taskId === id));
+            verify(!local.some(e => e.taskId === other));
+            verify(cp._recents().some(e => e.taskId === id && e.profileId === owner));
+            cp.close();
+            tryCompare(cp, "visible", false);
+            cp.openWith("endtarget");
+            tryVerify(() => cp._matches.some(e => e.taskId === other && e.profileId === owner));
+        } finally {
+            cp.close();
+            AppController.appSettingsJson = saved;
+            AppController.deleteTask(id);
+            AppController.deleteTask(other);
+            AppController.clearPendingUndo();
+        }
     }
 
     function test_search_preview_shows_real_checklist_text_and_completion() {

@@ -33,12 +33,12 @@ int registerBundledFonts() {
   const QDir dir(QStringLiteral(":/fonts"));
   const QStringList files = dir.entryList({QStringLiteral("*.ttf")}, QDir::Files, QDir::Name);
   if(files.isEmpty()) {
-    qWarning("fonts: no bundled fonts under :/fonts");
+    qWarning("fonts.missing");
     return 1;
   }
   for(const QString& file : files) {
     if(QFontDatabase::addApplicationFont(dir.filePath(file)) < 0) {
-      qWarning("fonts: could not register bundled font %s", qUtf8Printable(file));
+      qWarning("fonts.register-failed");
       ++failed;
     }
   }

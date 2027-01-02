@@ -9,6 +9,7 @@
 #include "StateSerializer.h"
 
 #include "markdown/MdHtml.h"
+#include "markdown/TerminalText.h"
 #include "platform/Paths.h"
 #include "profile/ProfileArchive.h"
 #include "storage/AttachmentPages.h"
@@ -31,6 +32,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringEncoder>
 #include <QTemporaryDir>
@@ -410,6 +412,27 @@ class AttachmentAppTest : public ::testing::Test {
     return att::Store(app_->attachmentsDir());
   }
 
+  QVariantMap openPage(const QString& id, const QVariantMap& options) const {
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    QVariantMap page;
+    const auto token = app_->openAttachmentSession(id, options);
+    QObject::connect(app_.get(), &AppController::attachmentPageReady, &loop, [&](const QString& name, const QVariantMap& result) {
+      if(name == token) {
+        page = result;
+        loop.quit();
+      }
+    });
+    timeout.start(15000);
+    loop.exec();
+    app_->closeAttachmentSession(token);
+    EXPECT_TRUE(timeout.isActive());
+    EXPECT_FALSE(page.contains("error")) << page.value("error").toString().toStdString();
+    return page;
+  }
+
   std::unique_ptr<AppController> app_;
   QTemporaryDir dir_;
   QStringList opened_;
@@ -441,6 +464,34 @@ TEST(AttachmentPages, ASearchCrossesPageBoundariesAndNeverSplitsSurrogatePairs) 
   const auto overlap = att::AttachmentPages::cellPage(body, 0, att::AttachmentPages::kChars - 2, 9);
   EXPECT_EQ(overlap.value("part").toInt(), 0);
   EXPECT_TRUE(overlap.value("text").toString().endsWith(QStringLiteral("a🎯target")));
+}
+
+TEST(AttachmentPages, CompactTerminalControlsAndLineBreaksPreserveDisplayedText) {
+  // Keep the previous display rules as an independent oracle. Exercise
+  // every CSI byte class, broken sequences and both OSC terminators.
+  const QRegularExpression controls(QStringLiteral(R"(\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B\r\n]*(?:\x07|\x1B\\))"));
+  ASSERT_TRUE(controls.isValid());
+  const QString csi = QStringLiteral("\x1b[");
+  const QString osc = QStringLiteral("\x1b]");
+  QString corpus = QStringLiteral("🌿 Привет\r\n\r\n\n\r\r\u2028\u2029");
+  for(int n = 0; n < 128; ++n) {
+    const auto c = QChar(n);
+    corpus += csi + c + "m " + csi + "0;31" + c + "x\t" + csi + "?25 " + c + "\n";
+    corpus += osc + "8;;" + c + "abc\a名" + osc + "8;;\x1b\\\r\n";
+  }
+  corpus += osc + "broken" + csi + "32mvisible" + osc + "unfinished\nkeep\a" + csi + "3;\x1b";
+  ASSERT_LT(corpus.size(), att::AttachmentPages::kChars);
+  const QString source = corpus;
+  auto expected = source;
+  expected.remove(controls);
+  heap::terminal::stripFormatting(corpus);
+  EXPECT_EQ(corpus, expected);
+  EXPECT_NE(corpus, source);
+  expected.replace("\r\n", "\n").replace('\r', '\n').replace(QChar::ParagraphSeparator, '\n').replace(QChar::LineSeparator, '\n');
+  att::AttachmentPages pages;
+  pages.setText(std::move(corpus), true);
+  EXPECT_EQ(pages.info["lineCount"].toInt(), expected.count('\n') + 1);
+  EXPECT_EQ(pages.page({})["text"].toString(), expected);
 }
 
 TEST(AttachmentPages, SheetSearchLocatesCellsBeyondBothRowsAndColumnsAndPreservesTheFullValue) {
@@ -574,6 +625,103 @@ TEST_F(AttachmentAppTest, WorkerSearchHitsTheFullTailOfAHundredThousandLineLog) 
   EXPECT_TRUE(app_->saveAttachmentIncident(token, "terminal.log", at, marker).isEmpty());
   app_->undo();
   EXPECT_TRUE(app_->noteBody(report).isEmpty());
+}
+
+TEST_F(AttachmentAppTest, ShortLogRowsClipOnlyBeyondTwoThousandLinesWithOrWithoutFinalNewline) {
+  const auto head = QByteArray("INFO step\n").repeated(999) + "INFO head edge\n";
+  const auto tail = "WARN tail edge\n" + QByteArray("DEBUG next\n").repeated(998) + "ERROR last";
+  for(const bool extra : {false, true}) {
+    for(const bool newline : {false, true}) {
+      const auto bytes = head + (extra ? "omitted line\n" : "") + tail + (newline ? "\n" : "");
+      const auto stored = app_->importAttachments(urls({write(QStringLiteral("run.log"), bytes)}), true);
+      ASSERT_EQ(stored.size(), 1);
+      const auto file = stored.first().toMap();
+      const auto preview = file.value("ref").toString();
+      EXPECT_EQ(file.value("previewClipped").toBool(), extra);
+      EXPECT_EQ(preview.count(QStringLiteral("```log\n")), extra ? 2 : 1);
+      EXPECT_TRUE(preview.contains(QString::fromUtf8(head)));
+      EXPECT_TRUE(preview.contains(QString::fromUtf8(tail)));
+      EXPECT_FALSE(preview.contains("omitted line"));
+      QFile saved(app_->attachmentPath(file.value("id").toString()));
+      ASSERT_TRUE(saved.open(QIODevice::ReadOnly));
+      EXPECT_EQ(saved.readAll(), bytes);
+    }
+  }
+}
+
+TEST_F(AttachmentAppTest, ChunkBoundariesPreserveCodePointsAndUtf16SearchOffsets) {
+  constexpr int chunk = 256 * 1024;
+  for(const auto codec : {QStringConverter::Utf8,
+                          QStringConverter::Utf16LE,
+                          QStringConverter::Utf16BE,
+                          QStringConverter::Utf32LE,
+                          QStringConverter::Utf32BE}) {
+    SCOPED_TRACE(static_cast<int>(codec));
+    const bool utf32 = codec == QStringConverter::Utf32LE || codec == QStringConverter::Utf32BE;
+    const int wideUnit = utf32 ? 4 : 2;
+    const int unit = codec == QStringConverter::Utf8 ? 1 : wideUnit;
+    const int bom = unit == 1 ? 3 : unit;
+    // UTF-8 and UTF-16 split the emoji after two bytes. UTF-32 starts it
+    // just inside the next block. Neither the BOM nor a partial character
+    // should contribute a spurious position to the search.
+    const int prefix = (chunk - bom - (utf32 ? 0 : 2)) / unit;
+    const auto query = QStringLiteral("🎯проверка");
+    const QString body = QString(prefix, QLatin1Char('a')) + query + QStringLiteral("\r\nERROR end\n");
+    QStringEncoder encoder(codec, QStringConverter::Flag::WriteBom);
+    const QByteArray bytes = encoder.encode(body);
+    const auto stored = app_->importAttachments(urls({write(QStringLiteral("encoding.log"), bytes)}));
+    ASSERT_EQ(stored.size(), 1);
+    const auto page = openPage(stored.first().toMap().value("id").toString(), {{"query", query}});
+    const auto hits = page.value("search").toMap();
+    ASSERT_EQ(hits.value("total").toInt(), 1);
+    EXPECT_EQ(page.value("offset").toInt() + hits.value("positions").toList().value(0).toInt(), prefix);
+    EXPECT_TRUE(page.value("text").toString().endsWith(query + QStringLiteral("\nERROR end\n")));
+    EXPECT_FALSE(page.value("text").toString().contains(QChar::ReplacementCharacter));
+  }
+}
+
+TEST_F(AttachmentAppTest, AutoDetectedLogKeepsAnsiAndCrLfBoundariesOutOfBookmarkOffsets) {
+  constexpr int chunk = 256 * 1024;
+  auto bytes = QByteArray("INFO start\nDEBUG build\n").leftJustified(chunk - 2, 'x');
+  bytes += "\x1b[31mERROR\x1b[0m";
+  bytes = bytes.leftJustified(2 * chunk - 1, 'y');
+  bytes += "\r\n\x1b]8;;https://example.invalid\x1b\\artifact\x1b]8;;\x1b\\\n";
+  const auto stored = app_->importAttachments(urls({write(QStringLiteral("detected.txt"), bytes)}));
+  ASSERT_EQ(stored.size(), 1);
+  const auto id = stored.first().toMap().value("id").toString();
+  const auto page = openPage(id, {{"query", "xERRORy"}});
+  EXPECT_EQ(page.value("language").toString(), QStringLiteral("log"));
+  EXPECT_EQ(page.value("search").toMap().value("total").toInt(), 1);
+  const QVariantMap target{{"line", 4}, {"column", 1}};
+  const auto linked = openPage(id, target);
+  EXPECT_FALSE(linked.value("sourceChanged").toBool());
+  ASSERT_GE(linked.value("sourceOffset").toInt(), 0);
+  EXPECT_EQ(linked.value("text").toString().mid(linked.value("sourceOffset").toInt()), QStringLiteral("artifact\n"));
+  const auto path = app_->attachmentPath(id);
+  ASSERT_TRUE(QFile::setPermissions(path, QFile::WriteOwner | QFile::ReadOwner));
+  QFile changed(path);
+  ASSERT_TRUE(changed.open(QIODevice::ReadWrite));
+  ASSERT_TRUE(changed.seek(chunk + 128));
+  ASSERT_EQ(changed.write("x"), 1);
+  changed.close();
+  const auto stale = openPage(id, target);
+  EXPECT_TRUE(stale.value("sourceChanged").toBool());
+  EXPECT_EQ(stale.value("sourceOffset").toInt(), -1);
+}
+
+TEST_F(AttachmentAppTest, TruncatedUtf8AndIncompleteAnsiHaveTheSameFallbackAtAnySize) {
+  const QByteArray tail = QByteArray("ERROR \x1b]unfinished\r\nINFO last ") + QByteArray::fromHex("f09f8e");
+  for(const bool bom : {false, true}) {
+    const QByteArray mark = bom ? QByteArray::fromHex("efbbbf") : QByteArray();
+    const auto small = app_->importAttachments(urls({write("small.log", mark + tail)}));
+    ASSERT_EQ(small.size(), 1);
+    const auto expected = app_->attachmentPreview(small.first().toMap().value("id").toString()).value("text").toString();
+    EXPECT_TRUE(expected.contains(QStringLiteral("ERROR \x1b]unfinished\nINFO last ")));
+    const auto large = app_->importAttachments(urls({write("large.log", mark + QByteArray(300LL * 1024, 'x') + "\n" + tail)}));
+    ASSERT_EQ(large.size(), 1);
+    const auto last = openPage(large.first().toMap().value("id").toString(), {{"page", 1000}});
+    EXPECT_TRUE(last.value("text").toString().endsWith(expected));
+  }
 }
 
 TEST_F(AttachmentAppTest, ExplicitLogImportRecognisesTextTraceAndRotatedFilesAndRetainsBytes) {

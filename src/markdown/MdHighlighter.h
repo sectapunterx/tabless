@@ -4,6 +4,7 @@
 
 #include <QFont>
 #include <QHash>
+#include <QMap>
 #include <QPointer>
 #include <qqmlregistration.h>
 #include <QQuickTextDocument>
@@ -92,6 +93,14 @@ class MdHighlighter : public QSyntaxHighlighter {
 
   void setTarget(QQuickTextDocument* target);
 
+  // Batch full appearance changes on long, already laid out documents.
+  // Single-block edits and caret reveals keep the incremental Qt path.
+  Q_SLOT void rehighlight();
+
+  // A full document switch has no undo history. Use the normal paragraph
+  // geometry from the first edit, before Quick lays the new text out.
+  Q_INVOKABLE bool loadLargeSource(QObject* editor, const QString& text);
+
   // Skip just the block margins and leading around one native text edit.
   // Called before Undo and after Redo, with the text control retaining
   // ownership of the user's selection, typing groups and actual edit.
@@ -179,6 +188,9 @@ class MdHighlighter : public QSyntaxHighlighter {
   //   image: at, src, alt (a line that is only ![alt](src))
   Q_INVOKABLE static QVariantList decorations(const QString& text, const QVariantMap& ticketTitles = {});
   Q_INVOKABLE QVariantList viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions = {});
+  // Ordinary fenced blocks in a viewport carry positions, not a second
+  // copy of the entire block. Read their contents only on Copy.
+  Q_INVOKABLE QString fencedCode(int start) const;
 
   // What a click at pos opens, in MdView's link form: "heap://task/<id>",
   // "heap://note/<target>", "heap://fn/<id>", "heap://tag/<t>",
@@ -283,7 +295,7 @@ class MdHighlighter : public QSyntaxHighlighter {
 
   void rebuildFormats();
   void highlightInline(const QString& text);
-  void highlightCodeLine(const QString& text, const QString& language);
+  void highlightCodeLine(const QString& text, const QString& language, bool logFence);
   // Whether the line holds the caret or part of the selection.
   bool revealed(const QTextBlock& block) const;
   // Re-highlights the lines whose revealed state changes when the reveal
@@ -324,7 +336,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   // is none. Kept by the table's text, the caret's cell and the room.
   TableGrid tableGridOf(const QTextBlock& header) const;
 
-  QQuickTextDocument* m_target = nullptr;
+  QPointer<QQuickTextDocument> m_target;
   QVariantMap m_palette;
   qreal m_headingScale = 1.45;
   bool m_livePreview = false;
@@ -340,6 +352,9 @@ class MdHighlighter : public QSyntaxHighlighter {
   // or the whole of revealMoved (m_textSteady), which edits no text.
   mutable QPair<int, int> m_tableUnit{-1, -1};
   mutable int m_tableUnitRevision = -1;
+  // Opening position -> closing position (-1 for an unterminated block).
+  // Only visited fences are indexed. Scrolling inside one reuses both ends.
+  QMap<int, int> m_fenceEnds;
   bool m_textSteady = false;
   bool m_inRevealMoved = false;
   bool m_lookPending = false;
@@ -406,7 +421,11 @@ class MdHighlighter : public QSyntaxHighlighter {
   QTextCharFormat m_codeNumber;
   QTextCharFormat m_codeType;
   QTextCharFormat m_codeBuiltin;
+  QTextCharFormat m_logText;
+  QTextCharFormat m_logPath;
+  QTextCharFormat m_logString;
   QTextCharFormat m_logError;
+  QTextCharFormat m_logMuted;
   QTextCharFormat m_logWarn;
 };
 

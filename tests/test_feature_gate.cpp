@@ -188,14 +188,18 @@ TEST(FeaturePause, RetryOnceLetsExactlyOneRequestThrough) {
   EXPECT_EQ(decide(r, now.addSecs(1), false), Decision::Paused) << "one, not two";
 }
 
-TEST(FeaturePause, ALogLineForTheServersAdmins) {
+TEST(FeaturePause, LogOnlyIncludesFailureKindAndValidHttpStatus) {
   FeatureRecord r;
   for(int i = 0; i < 5; ++i) {
-    noteFailure(r, 500, QStringLiteral("gitlab.company.ru"), 0, t0().addSecs(i * 600));
+    noteFailure(r, 500, QStringLiteral("PRIVATE.example"), 0, t0().addSecs(i * 600LL));
   }
-  const QString line = pauseLogLine(QStringLiteral("codeowners"), r);
-  EXPECT_TRUE(line.startsWith(QStringLiteral("feature codeowners paused: 5 × HTTP 500 since 2026-10-21 15:23 on host gitlab.company.ru")))
-      << line.toStdString();
+  EXPECT_EQ(pauseLogLine(r), QStringLiteral("sync.paused-http-500"));
+  for(const int value : {0, 99, 600, 1234567}) {
+    r.lastStatus = value;
+    EXPECT_EQ(pauseLogLine(r), QStringLiteral("sync.paused-network"));
+  }
+  r.lastStatus = -1;
+  EXPECT_EQ(pauseLogLine(r), QStringLiteral("sync.paused-command"));
 }
 
 TEST(FeaturePause, ARecordRoundTripsThroughJson) {

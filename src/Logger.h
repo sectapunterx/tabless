@@ -2,30 +2,34 @@
 
 #include <QString>
 
-// Rotating file logger. Installs a qInstallMessageHandler that mirrors every
-// qDebug/qInfo/qWarning/qCritical/qFatal line to a size-capped log file under
-// QStandardPaths::AppDataLocation/logs, while still forwarding to the previous
-// handler (so console output is preserved). Used by HEAP-64 diagnostics: the
-// "Report an issue" and "Open logs folder" actions read back from here.
+// Only fixed technical codes and validated performance counters leave the
+// Qt message handler. User text and message context never enter the journal.
 namespace heap::logging {
 
-// Install the file message handler. Safe to call once, early in main() — after
-// the application/organization names are set so AppDataLocation resolves to the
-// heap folder, and before the QML engine loads. No-op if already installed.
-void installFileLogger();
+// Install before QApplication and release after it. This keeps Qt's console
+// output filtered during startup and teardown even when no file is open.
+class ScopedMessageFilter {
+ public:
+  ScopedMessageFilter();
+  ~ScopedMessageFilter();
+  ScopedMessageFilter(const ScopedMessageFilter&) = delete;
+  ScopedMessageFilter& operator=(const ScopedMessageFilter&) = delete;
+};
 
-// Restores the previous message handler and closes heap.log, so the folder it
-// lives in can be removed (a --smoke run's temporary profile).
+// Start after the data directory is set. Both operations are idempotent.
+// Closing drains accepted messages before releasing the file.
+void installFileLogger();
 void closeFileLogger();
 
-// Absolute path to the log directory (…/AppDataLocation/logs), created on demand.
+// Newly written technical logs live separately from older, free-form files.
 QString logDirPath();
-
-// Absolute path to the current log file (…/logs/heap.log).
 QString logFilePath();
 
-// Last \p maxBytes of the current log, trimmed to whole lines. Empty if no log
-// exists yet. Used to pre-fill the bug-report body.
+// Number of messages dropped by backpressure or a failed write this session.
+quint64 droppedMessageCount();
+
+// The latest whole lines of this session, including pending records. No
+// disk access and no history from earlier processes or other data folders.
 QString logTail(int maxBytes = 3000);
 
 }  // namespace heap::logging
