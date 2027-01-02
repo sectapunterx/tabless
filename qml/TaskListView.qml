@@ -98,8 +98,11 @@ Item {
     // Built in C++ (AppController.taskListRows, views/TaskListGroups) and
     // laid out by a ListView, which builds only the rows on screen: a list of
     // a few thousand tasks costs a few dozen delegates.
-    property var _all: []
     property var _rows: []
+    // Assigning a QVariantList to a second QML property can convert every
+    // map again. Keep the unabridged list separately only during a fold.
+    property var _foldedSource: null
+    function _allRows() { return root._foldedSource || root._rows; }
     // Rows that were not on screen before the last rebuild fade in
     // (APP-175); `_seen` is Motion.arrivals' memory, never a binding.
     property var _fresh: ({})
@@ -136,11 +139,14 @@ Item {
     // j / d / s had nothing to act on (A1-1, A2-9, A5-17).
     property int _groupCount: 0
     function isFolded(groupId) {
+        return root._folded(groupId, null);
+    }
+    function _folded(groupId, header) {
         if (root._groupCount <= 1) return false;
         let v = root._folds[groupId];
         if (v === undefined && root.groupBy === "profile") {
             // Previous releases persisted this fold by profile name.
-            const group = root._all.find(g => g.kind === "group" && g.groupId === groupId);
+            const group = header || root._allRows().find(g => g.kind === "group" && g.groupId === groupId);
             if (group) v = root._folds["profile:" + group.value];
         }
         return v === undefined ? groupId === "none:" : !!v;
@@ -159,13 +165,18 @@ Item {
         AppController.appSettingsJson = JSON.stringify(s);
     }
     readonly property var foldedSelection: {
-        if (!root.activeView || AppController.selectionCount === 0)
+        if (!root.activeView || AppController.selectionCount === 0 || !root._foldedSource)
             return { rows: [], groups: {} };
         const selection = new Set(AppController.selectedTaskIds);
         const hidden = [], groups = {};
-        for (const r of root._all) {
-            if (r.kind !== "task" || r.own === false || !selection.has(r.id)) continue;
-            if (!root.isFolded(r.groupId) && !(r.parentId && root.collapsedParents[r.parentId] && !root._searching)) continue;
+        let folded = false;
+        for (const r of root._foldedSource) {
+            if (r.kind === "group") {
+                folded = root._folded(r.groupId, r);
+                continue;
+            }
+            if (r.own === false || !selection.has(r.id)) continue;
+            if (!folded && !(r.parentId && root.collapsedParents[r.parentId] && !root._searching)) continue;
             hidden.push(r);
             groups[r.groupId] = (groups[r.groupId] || 0) + 1;
         }
@@ -214,53 +225,71 @@ Item {
             TaskViewport.restore(list, place.anchor, root._rowKeys, root._keyAt);
     }
     function refresh() {
+        // A synchronous refresh (e.g. Enter in search) consumes the same
+        // pending snapshot as the next frame, including the initial one.
+        refreshSoon.stop();
+        root._dirtyWhileHidden = false;
         root._pendingEdits = false;
         if (root._searching && !root._beforeFilter && root.activeView)
             root._beforeFilter = root._paused || root._place();
         if (root._paused || (!root._searching && root._beforeFilter)) Qt.callLater(root._restorePlace);
-        root._all = AppController.taskListRows(root.searchText, root.activePriorities, root.showArchived, root.groupBy);
+        root._layout(true);
         // The profile grouping also lists inactive workspaces. Only check
         // those when empty, and never present the local count as their total.
-        const empty = !root._all.length && !root._searching && !root._archive;
+        const empty = !root.taskCount && !root._searching && !root._archive;
         const elsewhere = empty && root.groupBy === "profile"
             && AppController.profiles.some(p => p.id !== AppController.activeProfileId && p.tasks > 0);
         root._doneElsewhere = elsewhere && !!AppController.matchesElsewhere("is:done");
         root._archivedOnly = empty && !root._doneElsewhere
             && (elsewhere || AppController.tasks.rowCount() > 0) && !AppController.statusCounts["_total"];
-        root._layout();
     }
-    function _layout() {
+    function _layout(reload = false) {
+        const hadFold = !!root._foldedSource;
+        const rows = reload
+            ? AppController.taskListRows(root.searchText, root.activePriorities, root.showArchived, root.groupBy)
+            : root._allRows();
+        // Group headers precede exactly `count` members. The flat and
+        // ticket lenses have no headers, even with multiple date buckets.
         let groups = 0;
-        for (let i = 0; i < root._all.length; i++)
-            if (root._all[i].kind === "group") groups++;
-        root._groupCount = groups;
-        // Where the cursor was, to keep its place when its task leaves.
-        const oldIds = root._taskIds();
-        const oldAt = oldIds.indexOf(root.cursorTaskId);
-        const out = [];
-        let n = 0;
-        for (let i = 0; i < root._all.length; i++) {
-            const r = root._all[i];
-            if (r.kind === "task") {
-                n++;
-                if (r.parentId && root.collapsedParents[r.parentId] && !root._searching) continue;
-                if (root.isFolded(r.groupId)) continue;
-            }
-            out.push(r);
+        for (let i = 0; i < rows.length; ) {
+            const header = rows[i];
+            if (header.kind !== "group") break;
+            groups++;
+            i += 1 + Number(header.count);
         }
-        const keep = list.contentY - list.originY;
+        root._groupCount = groups;
+        // Build a projection only when an actual fold hides a row.
         const ids = [];
-        for (const r of out) if (r.kind === "task" && r.own !== false) ids.push(r.id);
+        const collapsed = !root._searching && root.collapsedParents;
+        let out = null, folded = false;
+        for (let i = 0; i < rows.length; ++i) {
+            const r = rows[i];
+            if (r.kind === "group") {
+                folded = root._folded(r.groupId, r);
+            } else if (folded || (collapsed && r.parentId && collapsed[r.parentId])) {
+                if (!out) out = rows.slice(0, i);
+                continue;
+            } else if (r.own !== false) {
+                ids.push(r.id);
+            }
+            if (out) out.push(r);
+        }
+        // Only a departing cursor needs its ordinal in the old snapshot.
+        const oldAt = root.cursorTaskId && !ids.includes(root.cursorTaskId)
+            ? root._taskIds().indexOf(root.cursorTaskId) : -1;
+        const keep = list.contentY - list.originY;
         root._fresh = Motion.arrivals(root._seen, ids);
-        root._rows = out;
+        if (out && (reload || !hadFold)) root._foldedSource = rows;
+        else if (!out && hadFold) root._foldedSource = null;
+        if (reload || out || hadFold) root._rows = out || rows;
         if (root._other && root._otherIndex() < 0) root.clearCursor();
         if (root.hoveredTaskId && !ids.includes(root.hoveredTaskId)) root.hoveredTaskId = "";
-        root.taskCount = n;
+        root.taskCount = rows.length - groups;
         list.contentY = list.originY + Math.min(Math.max(0, keep), Math.max(0, list.contentHeight - list.height));
         // The cursor's task left the list (s moved it out of "без даты", d
         // finished it): the row that took its place gets the cursor, so the
         // triage loop goes on and no key acts on a task nobody sees (A1-3).
-        if (root.cursorTaskId && oldAt >= 0 && ids.indexOf(root.cursorTaskId) < 0) {
+        if (root.cursorTaskId && oldAt >= 0) {
             if (ids.length === 0) root.clearCursor();
             else root.cursorTaskId = ids[Math.min(oldAt, ids.length - 1)];
         }
@@ -269,7 +298,6 @@ Item {
     Timer { id: refreshSoon; interval: 0; onTriggered: root.refresh() }
     function flushPendingSearch() {
         if (!refreshSoon.running && (!root._pendingEdits || root.deferEdits)) return;
-        refreshSoon.stop();
         root.refresh();
     }
     function _refreshSoon() {
@@ -323,12 +351,14 @@ Item {
             listCi.close();
             // The same local id may exist in the new workspace. Discard
             // the old list before the next deferred layout can accept input.
+            root._foldedSource = null;
             root._rows = [];
-            root._all = [];
             root._refreshSoon();
         }
     }
-    Component.onCompleted: { root._loadFolds(); root.refresh(); }
+    // The host binds the query and grouping once Loader.item exists,
+    // after completion. Never build an unfiltered list just before it.
+    Component.onCompleted: { root._loadFolds(); root._refreshSoon(); }
 
     // ── Cursor and selection (the board's names, so Main's keys work) ──
     property string cursorTaskId: ""
@@ -375,13 +405,16 @@ Item {
 
     function _taskIds() {
         const out = [];
-        for (let i = 0; i < root._rows.length; i++)
-            if (root._rows[i].kind === "task" && root._rows[i].own !== false) out.push(root._rows[i].id);
+        for (const row of root._rows)
+            if (row.kind === "task" && row.own !== false) out.push(row.id);
         return out;
     }
     function _indexOfTask(id) {
-        for (let i = 0; i < root._rows.length; i++)
-            if (root._rows[i].kind === "task" && root._rows[i].own !== false && root._rows[i].id === id) return i;
+        const rows = root._rows;
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (row.kind === "task" && row.own !== false && row.id === id) return i;
+        }
         return -1;
     }
     property string _spotlightTaskId: ""
@@ -390,12 +423,10 @@ Item {
         root.flushPendingSearch();
         root._paused = null;
         if (!root._searching) root._beforeFilter = null;
-        const match = root._all.find(r => r.kind === "task" && r.own !== false && r.id === taskId);
+        const match = root._allRows().find(r => r.kind === "task" && r.own !== false && r.id === taskId);
         if (match && root.isFolded(match.groupId)) root.toggleGroup(match.groupId);
-        if (root.groupBy === "tickets") {
-            const child = root._all.find(r => r.id === taskId && r.parentId);
-            if (child && root.collapsedParents[child.parentId]) root.toggleParent(child.parentId);
-        }
+        if (root.groupBy === "tickets" && match && match.parentId && root.collapsedParents[match.parentId])
+            root.toggleParent(match.parentId);
         const i = root._indexOfTask(taskId);
         if (i < 0) return;
         list.positionViewAtIndex(i, ListView.Center);
@@ -444,13 +475,14 @@ Item {
     }
     function moveCursor(dx, dy) {
         if (dy === 0) return;
-        let rows = root._rows.filter(r => r.kind === "task");
+        root.flushPendingSearch();
+        let rows = root._groupCount ? root._rows.filter(r => r.kind === "task") : root._rows;
         // Only folded groups on screen: j opens the first one rather than
         // doing nothing under a "j k выбор" hint.
         if (rows.length === 0) {
-            for (let i = 0; i < root._all.length; i++) {
-                if (root._all[i].kind === "group" && root.isFolded(root._all[i].groupId)) {
-                    root.toggleGroup(root._all[i].groupId);
+            for (const r of root._allRows()) {
+                if (r.kind === "group" && root._folded(r.groupId, r)) {
+                    root.toggleGroup(r.groupId);
                     break;
                 }
             }
@@ -465,6 +497,7 @@ Item {
     }
     // Shift + j / k: a range from where it started.
     function extendSelection(dy) {
+        root.flushPendingSearch();
         if (root._other) { root.moveCursor(0, dy); return; }
         const ids = root._taskIds();
         if (ids.length === 0) return;
@@ -515,8 +548,8 @@ Item {
     function selectAllVisible() {
         root.flushPendingSearch();
         const ids = [];
-        for (let i = 0; i < root._all.length; i++)
-            if (root._all[i].kind === "task" && root._all[i].own !== false) ids.push(root._all[i].id);
+        for (const row of root._allRows())
+            if (row.kind === "task" && row.own !== false) ids.push(row.id);
         AppController.setSelectedTaskIds(ids);
     }
     function archiveCursor() {
@@ -645,7 +678,9 @@ Item {
             Layout.maximumWidth: Style.fills || root.modern ? -1 : Theme.px(900)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: root._rows
+            // Passing the maps as the model eagerly converts every entry
+            // back to Qt. Only the delegates on screen need their row.
+            model: root._rows.length
             cacheBuffer: 400
             reuseItems: true
             ScrollBar.vertical: ThinScrollBar {}
@@ -656,33 +691,51 @@ Item {
 
             delegate: Loader {
                 id: row
-                required property var modelData
                 required property int index
+                // A shrinking result can invalidate an index before the
+                // delegate is pooled. Never keep its old task actionable.
+                readonly property var modelData: root._rows[row.index] || ({ id: "", key: "", title: "", own: false })
                 readonly property bool isGroup: row.modelData.kind === "group"
                 readonly property bool hasChildren: !!row.modelData.childCount
                 readonly property bool nested: !!row.modelData.parentId
                 readonly property bool showParent: root.modern && !row.nested && !!row.modelData.parentKey
-                readonly property string taskId: row.isGroup ? "" : row.modelData.id
+                readonly property string taskId: row.modelData.id || ""
                 readonly property bool elsewhere: !row.isGroup && row.modelData.own === false
                 readonly property var dependencies: !row.isGroup && !root._archive && !row.elsewhere && row.taskId
                     ? Planning.summary(row.taskId) : ({})
-                readonly property string returnKey: row.elsewhere ? "" : "task:" + row.taskId
+                readonly property string returnKey: row.elsewhere || !row.taskId ? "" : "task:" + row.taskId
                 // A tracker task's sync facts, for its mark (R3-144); only a
                 // own row (this profile) can be one.
-                readonly property var _task: !row.isGroup && row.modelData.own !== false
-                    ? AppController.taskById(row.taskId) : null
+                readonly property var _task: row.modelData.kind === "task" && row.modelData.own !== false
+                    ? AppController.taskById(row.modelData.id) : null
                 readonly property var ticket: row._task ? (row._task.ticket || ({})) : ({})
                 width: list.width
+                property bool liveRow: false
                 function _arrive() {
-                    if (!row.isGroup && !row.elsewhere && root._fresh[row.taskId]) { row.opacity = 0; rowFade.restart(); }
+                    const r = row.modelData;
+                    if (r.kind === "task" && r.own !== false && root._fresh[r.id]) { row.opacity = 0; rowFade.restart(); }
                     else { rowFade.stop(); row.opacity = 1; }
                 }
-                Component.onCompleted: row._arrive()
-                ListView.onReused: row._arrive()
+                // A new filter of the same length updates existing delegates
+                // in place, without a ListView reuse event.
+                onModelDataChanged: if (row.liveRow) row._arrive()
+                Component.onCompleted: { row.liveRow = true; row._arrive(); }
+                ListView.onPooled: { row.liveRow = false; rowFade.stop(); }
+                ListView.onReused: { row.liveRow = true; row._arrive(); }
                 NumberAnimation { id: rowFade; target: row; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
+                HoverHandler {
+                    id: rowHover
+                    enabled: row.liveRow && !row.isGroup
+                    readonly property string currentId: row.modelData.own !== false ? (row.modelData.id || "") : ""
+                    onCurrentIdChanged: if (hovered) root.hoveredTaskId = currentId
+                    onHoveredChanged: {
+                        if (hovered) root.hoveredTaskId = currentId;
+                        else if (root.hoveredTaskId === currentId) root.hoveredTaskId = "";
+                    }
+                }
                 // A pooled delegate can change kind. Only its current content
                 // participates in layout, focus, accessibility and model lookups.
-                sourceComponent: row.isGroup ? row.groupContent : row.taskContent
+                sourceComponent: row.isGroup ? row.groupContent : row.taskId ? row.taskContent : null
                 readonly property real measured: row.item ? (row.item as Item).implicitHeight : 0
                 height: row.isGroup ? row.measured + (row.index === 0 ? Theme.spLg : Theme.sp2xl) + Theme.spMd
                                     : root.modern ? Math.max(Theme.px(root.roomy ? 53 : 46),
@@ -700,7 +753,7 @@ Item {
                         anchors.bottomMargin: Theme.spMd
                         anchors.leftMargin: root._rowInset
                         implicitHeight: headRow.implicitHeight
-                        readonly property bool folded: row.isGroup && root.isFolded(row.modelData.groupId)
+                        readonly property bool folded: row.isGroup && root._folded(row.modelData.groupId, row.modelData)
                         RowLayout {
                             id: headRow
                             anchors.left: parent.left
@@ -780,13 +833,6 @@ Item {
                         radius: Theme.radiusMd
                         showBar: true
                         pulseSeq: !row.isGroup && !row.elsewhere && root._spotlightTaskId === row.taskId ? root._spotlightSeq : 0
-                    }
-                    HoverHandler {
-                        id: rowHover
-                        onHoveredChanged: {
-                            if (hovered) root.hoveredTaskId = row.elsewhere ? "" : row.taskId;
-                            else if (root.hoveredTaskId === row.taskId) root.hoveredTaskId = "";
-                        }
                     }
                     RowLayout {
                         id: taskCells

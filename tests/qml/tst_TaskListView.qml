@@ -46,7 +46,87 @@ TestCase {
         return l;
     }
     function groups(l) {
-        return l._all.filter(r => r.kind === "group").map(r => r.groupId);
+        return l._allRows().filter(r => r.kind === "group").map(r => r.groupId);
+    }
+
+    function test_first_key_and_manual_refresh_use_only_the_bound_query() {
+        const first = add({id: "TL-LOAD-1", title: "FirstListProbeOne"});
+        const second = add({id: "TL-LOAD-2", title: "FirstListProbeTwo"});
+        // Main binds the query and lens after the Loader creates the item.
+        const l = createTemporaryQmlObject('import TodoCpp; TaskListView { anchors.fill: parent }', host);
+        compare(l._allRows().length, 0, "no unfiltered snapshot before the host binds its query");
+        let rebuilt = 0;
+        l._rowsChanged.connect(() => { rebuilt++; });
+        l.searchText = "FirstListProbeTwo";
+        l.groupBy = "tickets";
+        l.moveCursor(0, 1);
+        compare(l.cursorTaskId, second);
+        compare(l._taskIds(), [second]);
+        compare(rebuilt, 1);
+        compare(Object.keys(l._fresh).length, 0, "the initial results are not arrivals");
+        l.searchText = "FirstListProbeOne";
+        l.refresh();
+        compare(l.cursorTaskId, first);
+        compare(l._taskIds(), [first]);
+        waitForRendering(l);
+        const view = findChild(l, "task-list");
+        tryVerify(() => view.itemAtIndex(0)?.taskId === first);
+        wait(30);
+        compare(rebuilt, 2, "a direct refresh consumed the scheduled one");
+    }
+
+    function test_same_size_replacement_updates_the_visible_row_and_actions() {
+        const first = add({id: "TL-ROW-1", title: "RowSwapProbe first"});
+        const second = add({id: "TL-ROW-2", title: "RowSwapProbe second"});
+        const l = makeList("RowSwapProbe first", "flat");
+        const view = findChild(l, "task-list");
+        compare(view.model, 1);
+        verify(!l._foldedSource);
+        waitForRendering(l);
+        tryVerify(() => view.itemAtIndex(0)?.taskId === first);
+        const row = view.itemAtIndex(0);
+        const title = findChild(row, "list-row-title");
+        const opened = [];
+        l.taskClicked.connect(id => opened.push(id));
+        mouseMove(row, row.width / 2, row.height / 2);
+        tryCompare(l, "hoveredTaskId", first);
+        l.searchText = "RowSwapProbe second";
+        l.flushPendingSearch();
+        compare(view.itemAtIndex(0), row);
+        compare(row.taskId, second);
+        compare(row.returnKey, "task:" + second);
+        compare(title.text, "RowSwapProbe second");
+        compare(l.hoveredTaskId, second);
+        verify(l._fresh[second]);
+        tryCompare(row, "opacity", 1);
+        mouseClick(row, row.width / 2, row.height / 2);
+        compare(opened, [second]);
+
+        const update = AppController.taskById(second);
+        update.title += " revised";
+        verify(AppController.saveTask(update));
+        l.flushPendingSearch();
+        tryCompare(title, "text", update.title);
+        compare(row._task.title, update.title);
+        verify(!l._fresh[second]);
+
+        // Replace a group header and one task with two tasks and back.
+        l.groupBy = "date";
+        l.flushPendingSearch();
+        tryVerify(() => view.count === 2 && view.itemAtIndex(0)?.isGroup);
+        l.searchText = "RowSwapProbe";
+        l.groupBy = "flat";
+        l.flushPendingSearch();
+        tryVerify(() => view.count === 2 && view.itemAtIndex(0)?.taskId === l._rows[0].id);
+        l.searchText = "RowSwapProbe second";
+        l.groupBy = "date";
+        l.flushPendingSearch();
+        tryVerify(() => view.itemAtIndex(0)?.isGroup && view.itemAtIndex(1)?.taskId === second);
+        l.searchText = "RowSwapProbe absent";
+        l.flushPendingSearch();
+        tryCompare(view, "count", 0);
+        compare(l.hoveredTaskId, "");
+        compare(l.cursorTaskId, "");
     }
 
     function test_hidden_cursor_preserves_navigation_without_stealing_actions() {
@@ -112,6 +192,18 @@ TestCase {
             list.moveCursor(0, -1);
             compare(list.cursorTaskId, id);
             verify(!list._other);
+            // Legacy profile-name folds hide the other row, not the
+            // equal local id. An explicit id-based preference wins.
+            const legacy = { "profile:Profile list test": true };
+            list._folds = legacy;
+            list._layout();
+            compare(list._rows.filter(r => r.kind === "task").map(r => r.profileId), [owner]);
+            compare(list.taskCount, 2);
+            const explicit = Object.assign({}, legacy);
+            explicit["profile:" + other] = false;
+            list._folds = explicit;
+            list._layout();
+            compare(list._rows.filter(r => r.kind === "task").map(r => r.profileId), [owner, other]);
             AppController.activeProfileId = other;
             compare(list.cursorTaskId, "");
             compare(list._actionCardId(), "");
@@ -185,7 +277,7 @@ TestCase {
             const board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
             tryVerify(() => board._flatVisibleIds().length === 2);
             waitForRendering(board);
-            for (const r of list._all.filter(r => r.kind === "task")) {
+            for (const r of list._allRows().filter(r => r.kind === "task")) {
                 compare(Qt.formatDate(r.due, "yyyy-MM-dd"), dateOnly);
                 if (r.dueHasTime) compare(r.due.getTime(), at.getTime());
                 const card = board._cardItem(r.id);
@@ -225,8 +317,8 @@ TestCase {
         verify(imported !== home);
         try {
             const list = makeList("", "date");
-            const alarm = list._all.find(r => r.id === "BELL-1");
-            const ordinary = list._all.find(r => r.id === "BELL-2");
+            const alarm = list._allRows().find(r => r.id === "BELL-1");
+            const ordinary = list._allRows().find(r => r.id === "BELL-2");
             verify(alarm.reminder && !ordinary.reminder);
             verify(alarm.groupId !== "none:");
             compare(ordinary.groupId, "none:");
@@ -393,6 +485,11 @@ TestCase {
             l.searchText = "PAY";
             l.refresh();
             verify(!l.canStepTicket(-1) && !l.canStepTicket(1));
+            l.searchText = "Provider timeout";
+            l.refresh();
+            compare(l._taskIds(), [childId]);
+            verify(!l._rows[0].parentId);
+            compare(l._rows[0].parentKey, "PAY-482", "a filtered-out parent still has a link");
             l.searchText = "";
             l.groupBy = "flat";
             l.refresh();
@@ -431,7 +528,7 @@ TestCase {
         const l = makeList("tlv");
         const g = groups(l);
         compare(g[0], "overdue:", "overdue comes first when there is one");
-        compare(l._all.find(r => r.id === "TLV-4").groupId, "overdue:");
+        compare(l._allRows().find(r => r.id === "TLV-4").groupId, "overdue:");
         verify(g.indexOf("today:") >= 0 && g.indexOf("tomorrow:") >= 0 && g.indexOf("none:") >= 0);
         // Folded: the group is there, its rows are not.
         verify(l.isFolded("none:"));
@@ -702,6 +799,12 @@ TestCase {
         const kids = view.contentItem.children;
         for (let i = 0; i < kids.length; i++) if (kids[i].visible) built++;
         verify(built > 0 && built < 120, "the list built " + built + " rows for 1000 tasks");
+        compare(view.model, l._rows.length);
+        const last = view.count - 1;
+        view.positionViewAtIndex(last, ListView.End);
+        tryVerify(() => view.itemAtIndex(last)?.taskId === l._rows[last].id);
+        view.positionViewAtIndex(0, ListView.Beginning);
+        tryVerify(() => view.itemAtIndex(0)?.isGroup && view.itemAtIndex(1)?.taskId === l._rows[1].id);
         removeTasks();
         tryCompare(l, "taskCount", 0);
         waitForRendering(l);
