@@ -232,17 +232,37 @@ TestCase {
         tc.win.height = 720;
         seed("R3T-3", "short", "");
         seed("R3T-4", "Find out why the CSV export of the report for clients with more than ten thousand rows "
-             + "cuts the last records and writes no error to the service log or the interface, check the driver buffer", "");
+             + "cuts the last records and writes no error to the service log or the interface, check the driver buffer",
+             "CSV export line\n".repeat(120));
         tc.win.openTask("R3T-3");
         let title = null;
         tryVerify(function () { title = byName("task-doc-title"); return title !== null && title.visible && title.text === "short"; }, 3000);
         const full = title.font.pixelSize;
         tc.win.openTask("R3T-4");
         tryVerify(function () { return title.text.indexOf("CSV") > 0; }, 3000);
-        wait(50);
-        verify(title.font.pixelSize < full, "the long title kept " + title.font.pixelSize + "px");
-        verify(title.lineCount <= 5, "still " + title.lineCount + " lines");
-        verify(byName("task-doc-body").clip, "the text runs on under Done");
+        tryVerify(() => title.font.pixelSize < full && title.lineCount > 1 && title.lineCount <= 5);
+
+        // A full-height editor must inherit the visible document viewport.
+        // Clipping the editor to its own height would still draw all 120 lines.
+        const scroll = byName("task-doc-scroll");
+        const body = byName("task-doc-body");
+        tryVerify(() => body.visible && scroll.height > 0 && body.height > scroll.height);
+        for (const field of [title, body]) {
+            let item = field;
+            while (item && item !== scroll) item = item.parent;
+            compare(item, scroll);
+        }
+        verify(scroll.clip);
+        const side = byName("task-doc-done-bold");
+        const bottom = byName("task-doc-done-bottom");
+        const belowText = () => bottom.visible && bottom.height > 0
+            && bottom.mapToItem(scroll, 0, 0).y >= scroll.height;
+        tryVerify(belowText);
+        scroll.contentY = scroll.contentHeight - scroll.height;
+        tryVerify(() => title.mapToItem(scroll, 0, title.height).y < 0);
+        verify(belowText());
+        tc.win.width = 1780;
+        tryVerify(() => side.visible && side.width > 0 && side.mapToItem(scroll, 0, 0).x >= scroll.width);
     }
 
     // F3-EYES-5: at 1280x720 the cheat sheet is longer than the window: the
