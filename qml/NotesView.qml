@@ -2141,8 +2141,11 @@ Item {
             visible: root._listShown
             workspaceVisible: root.visible
             reader: root._taskPane
-            Layout.fillWidth: root.docs && !docColumn.visible
-            Layout.preferredWidth: !visible ? 0 : root.docs
+            // An ancestor hides the entire workspace on navigation. Keep
+            // the list's share so the editor doesn't rewrap every line on
+            // leaving Notes and then rewrap it again on return.
+            Layout.fillWidth: root.docs && !docColumn.showDocument
+            Layout.preferredWidth: !root._listShown ? 0 : root.docs
                 ? Math.max(Theme.px(215), Math.min(Theme.px(290), root.width * 0.29))
                                    : notesList.taskScope ? Math.min(Theme.px(312), root.width * 0.39)
                 : Math.min(Theme.px(root.width > Theme.px(1440) ? 300 : root.width > Theme.px(1120) ? 280 : 248), root.width * 0.35)
@@ -2262,7 +2265,9 @@ Item {
         ColumnLayout {
             id: docColumn
             objectName: "notes-document"
-            visible: !notesList.taskScope && !root._taskPane && (!root.docs || (!notesList.fullList && !(root._narrowDocs && root._listShown)))
+            readonly property bool showDocument: !notesList.taskScope && !root._taskPane
+                && (!root.docs || (!notesList.fullList && !(root._narrowDocs && root._listShown)))
+            visible: showDocument
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0

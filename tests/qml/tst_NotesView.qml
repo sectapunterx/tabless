@@ -210,6 +210,34 @@ TestCase {
         wait(0);
     }
 
+    function test_switching_workspaces_keeps_the_editor_width_until_the_user_hides_the_list() {
+        const first = AppController.newNote("before navigation");
+        const large = AppController.newNote("after navigation");
+        tc.madeNotes.push(first, large);
+        const body = "paragraph in a lengthy note\n".repeat(300);
+        AppController.setNoteBody(large, body);
+        AppController.activeNoteId = first;
+        const nv = make();
+        nv._listPref = "shown";
+        const ed = editorOf(nv);
+        tryVerify(() => ed.width > 0 && ed.width < nv.width * 0.8);
+        const width = ed.width;
+        nv.visible = false;
+        AppController.activeNoteId = large;
+        wait(50);
+        compare(ed.width, width);
+        nv.visible = true;
+        tryCompare(ed, "text", body);
+        compare(ed.width, width);
+        nv.toggleList();
+        tryVerify(() => ed.width > width);
+        nv.toggleList();
+        tryCompare(ed, "width", width);
+        compare(ed.text, body);
+        nv.destroy();
+        wait(0);
+    }
+
     function test_switch_to_long_note_keeps_source_caret_and_only_its_own_undo() {
         const first = AppController.newNote("first source");
         const large = AppController.newNote("large document");
