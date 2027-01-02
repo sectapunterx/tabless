@@ -637,6 +637,7 @@ heap_add_appcontroller_test(heap_bundled_fonts_tests test_bundled_fonts.cpp)
 set(HEAP_PLATFORM_SOURCES
         test_global_hotkey.cpp
         test_accessibility.cpp
+        test_quick_renderer.cpp
         test_autostart.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/platform/Accessibility.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/platform/Autostart.cpp
@@ -828,6 +829,10 @@ foreach(qml_test IN LISTS HEAP_QML_TEST_FILES)
           # runners than on Windows (cause not found yet); SettingsView took
           # 260-290 s there, against 34 s on Windows.
           TIMEOUT 900)
+  if(UNIX AND qml_name STREQUAL "LocalCalendarDay")
+    # Keep one run west of UTC even when the CI host uses UTC.
+    set_property(TEST heap_qml_tests.${qml_name} APPEND PROPERTY ENVIRONMENT "TZ=America/Los_Angeles")
+  endif()
 endforeach()
 
 # HEAP-71: the static TodoCpp module's file-based components (SideRail,

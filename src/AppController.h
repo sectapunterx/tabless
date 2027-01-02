@@ -155,13 +155,15 @@ class AppController : public QObject {
   Q_PROPERTY(QString strictQuery READ strictQuery WRITE setStrictQuery NOTIFY strictQueryChanged)
   // Moves at local midnight, on resume and on a clock or zone change: every
   // "today" in the UI binds to this, so after midnight T goes to the new day.
-  Q_PROPERTY(QDate today READ today NOTIFY todayChanged)
+  // QML represents QDate as UTC midnight, which displays and schedules the
+  // previous day west of UTC. Keep C++ dates and cross the UI boundary in local time.
+  Q_PROPERTY(QDateTime today READ todayLocal NOTIFY todayChanged)
   // provider id → { name, icon, color } for the badge on a mirrored ticket
   // (HEAP-117). Constant and cheap: a board delegate reads this per card, and
   // integrationCatalog() rebuilds every provider's field list on each call.
   Q_PROPERTY(QVariantMap providerBadges READ providerBadges CONSTANT)
 
-  Q_PROPERTY(QDate selectedDate READ selectedDate WRITE setSelectedDate NOTIFY selectedDateChanged)
+  Q_PROPERTY(QDateTime selectedDate READ selectedLocalDate WRITE setSelectedLocalDate NOTIFY selectedDateChanged)
   Q_PROPERTY(QString theme READ theme WRITE setTheme NOTIFY themeChanged)
   Q_PROPERTY(QString density READ density WRITE setDensity NOTIFY densityChanged)
   Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
@@ -438,6 +440,18 @@ class AppController : public QObject {
   }
 
   void setSelectedDate(const QDate& d);
+
+  QDateTime todayLocal() const {
+    return today().startOfDay();
+  }
+
+  QDateTime selectedLocalDate() const {
+    return selectedDate().startOfDay();
+  }
+
+  void setSelectedLocalDate(const QDateTime& value) {
+    setSelectedDate(value.toLocalTime().date());
+  }
 
   QString theme() const {
     return m_theme;

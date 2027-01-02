@@ -21,6 +21,7 @@
 #include "platform/DeepLink.h"
 #include "platform/LegacyData.h"
 #include "platform/Paths.h"
+#include "platform/QuickRenderer.h"
 #include "platform/SingleInstance.h"
 #include "platform/Sound.h"
 #include "storage/LocalReset.h"
@@ -543,6 +544,12 @@ int main(int argc, char* argv[]) {
   heap::platform::registerBundledFonts();
   heap::platform::useBundledUiFontByDefault();
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+  if(heap::platform::preferRasterScene(
+         QGuiApplication::platformName(), QProcessEnvironment::systemEnvironment(), QDir(QStringLiteral("/dev")))) {
+    QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
+  }
+#endif
   QQuickStyle::setStyle("Basic");
 
   // A health check leaves the OS alone: no AppUserModelID, no heap:// handler.
