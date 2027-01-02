@@ -8,6 +8,7 @@
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QQuickItem>
@@ -459,12 +460,15 @@ bool KeyRouter::decide(QKeyEvent* ke, bool focusTyping) {
     return true;
   }
 
-  // The same key read as the layout typed it: a Latin layout's own chord is
-  // already the Qt Shortcut's to take.
-  heap::keys::KeyInput plain = in;
-  plain.nativeVirtualKey = 0;
-  plain.nativeScanCode = 0;
-  const bool remapped = heap::keys::chordFor(plain, heap::keys::NativeKeys::None, true) != chord;
+  // Qt owns the original chord. For a Cyrillic key compare against what
+  // Qt reported directly: chordFor maps Т to N even without native codes.
+  // Punctuation still needs the same shifted-symbol rules on both sides.
+  bool remapped = false;
+  if(!bare && in.key >= 0x80 && in.key < Qt::Key_Escape) {
+    remapped = QKeySequence(ke->keyCombination()).toString(QKeySequence::PortableText) != chord;
+  } else if(!bare && !latin && in.key > Qt::Key_Space && in.key < 0x80) {
+    remapped = heap::keys::chordFor(in, heap::keys::NativeKeys::None, true) != chord;
+  }
   QStringList ids;
   for(const Binding& b : std::as_const(m_parsed)) {
     if(b.sequence != chord) {
@@ -548,6 +552,11 @@ bool KeyRouter::eventFilter(QObject* watched, QEvent* event) {
   // Remember where the press began, even if Qt transfers focus mid-chord.
   if(m_enabled && (type == QEvent::ShortcutOverride || type == QEvent::KeyPress || type == QEvent::KeyRelease)) {
     const auto* key = static_cast<QKeyEvent*>(event);
+    // A Qt shortcut may consume the press after we saw its override.
+    // Its release ends the pair even when the next press has no override.
+    if(type == QEvent::KeyRelease && m_seenKey == key->key() && belongsToWindow(watched)) {
+      m_seenKey = m_takenKey = 0;
+    }
     if(key->key() == Qt::Key_Alt && !key->isAutoRepeat() && belongsToWindow(watched)) {
       const bool held = type != QEvent::KeyRelease;
       if(held != m_altHeld) {
@@ -559,10 +568,18 @@ bool KeyRouter::eventFilter(QObject* watched, QEvent* event) {
     } else if(m_altHeld && key->key() != Qt::Key_Alt && type != QEvent::KeyRelease && belongsToWindow(watched)) {
       emit altPreviewChanged(false);
     }
-  } else if(m_altHeld && type == QEvent::WindowDeactivate && belongsToWindow(watched)) {
-    m_altHeld = false;
-    emit altHeldChanged(false);
-    emit altPreviewChanged(false);
+  } else if(type == QEvent::WindowDeactivate && belongsToWindow(watched)) {
+    // Alt+Tab can leave the same focus object in place. Discard only
+    // unfinished keyboard state; the next command is a separate press.
+    m_seenKey = m_takenKey = 0;
+    if(pending) {
+      cancel();
+    }
+    if(m_altHeld) {
+      m_altHeld = false;
+      emit altHeldChanged(false);
+      emit altPreviewChanged(false);
+    }
   }
   if(!m_enabled || (type != QEvent::ShortcutOverride && type != QEvent::KeyPress)) {
     return QObject::eventFilter(watched, event);
@@ -592,13 +609,14 @@ bool KeyRouter::eventFilter(QObject* watched, QEvent* event) {
   if(!watched->isWindowType() || !belongsToWindow(watched)) {
     return QObject::eventFilter(watched, event);
   }
-  if(m_takenKey != 0 && ke->key() == m_takenKey) {
-    m_takenKey = 0;
-    m_seenKey = 0;
+  // An override belongs only to the immediately following press.
+  const bool taken = m_takenKey != 0 && ke->key() == m_takenKey;
+  const bool seen = m_seenKey != 0 && ke->key() == m_seenKey;
+  m_seenKey = m_takenKey = 0;
+  if(taken) {
     return true;
   }
-  if(m_seenKey != 0 && ke->key() == m_seenKey) {
-    m_seenKey = 0;
+  if(seen) {
     return QObject::eventFilter(watched, event);
   }
   // No ShortcutOverride came first (the shortcut map was mid-sequence, or a
