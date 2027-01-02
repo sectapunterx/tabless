@@ -402,8 +402,7 @@ TestCase {
     // not open the cursor's task.
     function test_return_twice_in_a_board_dialog() {
         const b = boardWithCursor();
-        const wip = find(b, function (it) { return it.objectName === "wip-popup"; })
-                    || (function () { const d = b.data; for (let i = 0; i < d.length; i++) if (d[i] && d[i].objectName === "wip-popup") return d[i]; return null; })();
+        const wip = b.limitDialog(false);
         verify(wip !== null);
         wip.openFor("todo", "To Do", 0, null);
         tryCompare(wip, "opened", true);

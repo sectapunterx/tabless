@@ -417,8 +417,9 @@ TestCase {
         mouseClick(entry);
         tryCompare(activated, "count", 1);
         tryVerify(() => !menu.visible);
+        // The picker is created on the next event turn, after the menu closes.
+        tryVerify(() => !!findChild(doc, "te-waiting-picker")?.opened);
         const picker = findChild(doc, "te-waiting-picker");
-        tryVerify(() => picker.opened);
         compare(picker.target, id);
         compare(picker.owner, AppController.activeProfileId);
         keyClick(Qt.Key_Escape);

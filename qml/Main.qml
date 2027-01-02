@@ -2215,6 +2215,20 @@ ApplicationWindow {
                             onWheel: (wheel) => wheel.accepted = true
                         }
                     }
+                    // Resolve the document type once in the background when a
+                    // task surface has settled. Keep the Loader inactive until
+                    // a real open. An immediate click still uses the same URL
+                    // synchronously, including while the type is being loaded.
+                    Timer {
+                        interval: 650
+                        running: !taskSheet.active && !taskSheet.preparedType
+                                 && win._onScreen && win.active
+                                 && (boardLoader.visible || listLoader.visible || todayLoader.visible)
+                        onTriggered: {
+                            if (!taskSheet.active && AppController.tasks.rowCount() > 0)
+                                taskSheet.preparedType = Qt.createComponent(taskSheet.source, Component.Asynchronous, taskSheet);
+                        }
+                    }
                     // The task document (APP-265): a panel over the right
                     // half of the content area, or the whole width.
                     // Either way it runs the content area's full height, the
@@ -2223,6 +2237,8 @@ ApplicationWindow {
                     // took the height the description needed).
                     Loader {
                         id: taskSheet
+                        objectName: "task-document-loader"
+                        property Component preparedType: null
                         active: false
                         source: "TaskDocument.qml"
                         parent: mainColumn

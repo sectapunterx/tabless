@@ -33,6 +33,32 @@ TestCase {
         compare(AppController.currentView, "list");
         verify(!tc.win._boardItem);
     }
+    function test_only_task_type_is_prepared_while_browsing_a_task_surface() {
+        const draft = AppController.newTaskDraft("todo");
+        draft._isNew = true;
+        draft.title = "Faster first read";
+        verify(AppController.saveTask(draft));
+        try {
+            createWindow(true);
+            const loader = findChild(tc.win.contentItem, "task-document-loader");
+            verify(!!loader);
+            wait(800);
+            verify(!loader.active && !loader.preparedType && !tc.win.taskDoc);
+            tc.win.showNormal();
+            tc.win.requestActivate();
+            tryVerify(() => !!loader.preparedType, 5000);
+            tryCompare(loader.preparedType, "status", Component.Ready, 10000);
+            verify(!loader.active && !tc.win.taskDoc);
+            tc.win.openTask(draft.id);
+            verify(tc.win.taskDoc.opened);
+            compare(tc.win.taskDoc.taskId, draft.id);
+        } finally {
+            tc.win?.taskDoc?.close();
+            AppController.deleteTask(draft.id);
+            AppController.clearPendingUndo();
+        }
+    }
+
     function test_launch_view_takes_precedence() {
         createWindow(false);
         tryVerify(() => !!tc.win._listItem && tc.win._listItem.visible);
