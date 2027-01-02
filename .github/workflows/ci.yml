@@ -633,7 +633,9 @@ jobs:
         id: smoke_macos
         timeout-minutes: 5
         if: runner.os == 'macOS'
-        run: build/Tabless.app/Contents/MacOS/Tabless --smoke --data-dir "$RUNNER_TEMP/smoke"
+        # Report first paint and peak memory for the Qt bundle on the runner.
+        # The existing smoke result still decides whether the job passes.
+        run: /usr/bin/time -l build/Tabless.app/Contents/MacOS/Tabless --smoke --perf-log --data-dir "$RUNNER_TEMP/smoke"
 
       - name: Diagnose startup failure (macos)
         if: failure() && steps.smoke_macos.outcome == 'failure'
