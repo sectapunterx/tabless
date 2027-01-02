@@ -469,6 +469,47 @@ TestCase {
         compare(buffer.rawText, "other task");
     }
 
+    function test_only_an_explicit_line_in_the_active_note_skips_caret_restore() {
+        const owner = AppController.activeProfileId;
+        const other = AppController.newNote("Other note");
+        const id = AppController.newNote("Jump target");
+        tc.madeNotes.push(id, other);
+        AppController.setNoteBody(id, "go here\n" + "step finished\n".repeat(90) + "old selection");
+        const nv = make();
+        try {
+            nv.jumpConsumed.connect(() => { nv.requestedHit = null; });
+            const ed = editorOf(nv);
+            const scroll = findChild(nv, "note-source-scroll");
+            tryVerify(() => scroll.height > 0 && scroll.contentHeight > scroll.height);
+            ed.forceActiveFocus();
+            ed.select(ed.text.indexOf("old selection"), ed.length);
+            scroll.contentY = scroll.contentHeight - scroll.height;
+            const target = { profileId: owner, kind: "note", id: id, line: 0, column: 3, anchor: "here" };
+            for (const change of [{profileId: owner + "-other"}, {id: other}, {kind: "docPage"}, {line: -1}]) {
+                AppController.activeNoteId = other;
+                nv.requestedHit = Object.assign({}, target, change);
+                AppController.activeNoteId = id;
+                compare(ed.selectedText, "old selection");
+                verify(scroll.contentY > 0);
+                tryCompare(nv, "requestedHit", null);
+            }
+            AppController.activeNoteId = other;
+            scroll.contentY = 0;
+            nv.requestedHit = target;
+            AppController.activeNoteId = id;
+            // Check before the queued jump, which would mask a visit to the
+            // remembered selection at the other end of the document.
+            compare(ed.selectedText, "");
+            compare(scroll.contentY, 0);
+            tryCompare(nv, "requestedHit", null);
+            compare(ed.cursorPosition, 3);
+            compare(ed.selectedText, "");
+        } finally {
+            nv.destroy();
+            wait(0);
+        }
+    }
+
     function test_search_hit_in_large_note_keeps_first_edit_across_switch() {
         const n = AppController.newNote("search source");
         const other = AppController.newNote("search destination");

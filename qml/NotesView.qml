@@ -126,6 +126,11 @@ Item {
         Qt.callLater(root.filterConsumed);
     }
     onRequestedHitChanged: if (requestedHit) Qt.callLater(root._consumeJump)
+    function _lineJumpPending() {
+        const hit = root.requestedHit;
+        return !!hit && hit.kind === "note" && hit.line >= 0
+            && hit.profileId === AppController.activeProfileId && hit.id === AppController.activeNoteId;
+    }
     function _consumeJump() {
         const hit = root.requestedHit;
         if (!hit || !root._loadedOnce) return;
@@ -139,7 +144,9 @@ Item {
                 if (hit.line >= 0) root._documents.page.revealLine(hit.line, hit);
                 else root._documents.page.focusDocument();
             } else if (hit.kind === "note" && !root.docs && hit.id === AppController.activeNoteId) {
-                notesList.clearTaskSelection();
+                // A hit can point back to the note behind the task list.
+                // In that case the active note id never changes.
+                notesList.leaveTaskNotes(false);
                 notesList.setFilter("");
                 root.pageId = "";
                 if (root._loadedNoteId !== hit.id || root._loadedProfileId !== hit.profileId)
@@ -1417,6 +1424,7 @@ Item {
     // undoKeyLive). An open page is the document on screen.
     // A search result returns to its line. A new note is ready for typing.
     function arrive() {
+        if (root._lineJumpPending()) return;
         // Going to Notes opened a new, empty note: the caret goes in it, not
         // back to the list the keyboard was on last time (dogfood 2026-10-20).
         // The drawn (live) note keeps the keyboard on the document, where a
@@ -4042,7 +4050,9 @@ Item {
                 root._blocks.reload();
             if (editor.canUndo || editor.canRedo) mdDocument.clearEditorHistory(editor.textDocument);
             root._pastedPictureText = "";
-            const restored = root._restoreCaret();
+            // Restoring an old selection first can lay out the far end of
+            // a long note before the search hit takes us to its own line.
+            const restored = !root._lineJumpPending() && root._restoreCaret();
             editor.hasLocation = (restored && root.viewMode !== "live") || editor.activeFocus;
         }
         root._loadedNoteId = AppController.activeNoteId;

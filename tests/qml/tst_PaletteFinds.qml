@@ -266,27 +266,62 @@ TestCase {
             const id = AppController.newNote("Service run");
             const text = "# service\n\n" + "INFO request finished\n".repeat(497) + "ERROR zqvfindat500";
             AppController.setNoteBody(id, text);
-            AppController.activeProfileId = home;
             AppController.currentView = "notes";
             tryVerify(() => tc.win.activeViewItem() && tc.win.activeViewItem().viewMode !== undefined);
             tc.win.activeViewItem().viewMode = "edit";
+            const editor = findChild(tc.win.contentItem, "notesEditor");
+            verify(!!editor);
+            editor.forceActiveFocus();
+            editor.select(2, 9);
+            compare(editor.selectedText, "service");
+            AppController.activeProfileId = home;
             AppController.currentView = "board";
             const cmd = openWith("zqvfindat500");
             tryVerify(() => cmd._matches.some(m => m.noteId === id && m.matchLine === 499));
             const i = cmd._matches.findIndex(m => m.noteId === id && m.matchLine === 499);
             cmd._selectedIdx = i;
-            keyClick(Qt.Key_Return);
-            tryCompare(AppController, "activeProfileId", other);
-            tryCompare(AppController, "currentView", "notes");
-            tryCompare(AppController, "activeNoteId", id);
-            const editor = findChild(tc.win.contentItem, "notesEditor");
-            verify(!!editor);
-            tryCompare(editor, "text", text);
-            tryCompare(editor, "cursorPosition", text.indexOf("ERROR"));
+            // Switching profiles already loads the destination's last note.
+            // Watch that first load as well as the final caret position.
+            let revisited = false;
+            const track = () => { if (editor.selectedText === "service") revisited = true; };
+            editor.selectedTextChanged.connect(track);
+            try {
+                keyClick(Qt.Key_Return);
+                tryCompare(AppController, "activeProfileId", other);
+                tryCompare(AppController, "currentView", "notes");
+                tryCompare(AppController, "activeNoteId", id);
+                tryCompare(editor, "text", text);
+                tryCompare(editor, "cursorPosition", text.indexOf("ERROR"));
+                verify(!revisited, "the jump briefly restored the previous selection");
+            } finally {
+                editor.selectedTextChanged.disconnect(track);
+            }
         } finally {
             AppController.activeProfileId = home;
             AppController.deleteProfile(other);
         }
+    }
+
+    function test_latest_hit_opens_the_active_note_behind_task_notes() {
+        const owner = AppController.activeProfileId;
+        const id = AppController.newNote("Search destination");
+        tc.notes.push(id);
+        const text = "first result\n\nlast result";
+        AppController.setNoteBody(id, text);
+        AppController.setTaskLocalNotes(add("Task with private text"), "unrelated task note");
+        tc.win.showOriginal("notes");
+        const nv = tc.win.activeViewItem();
+        const list = findChild(nv, "notes-list-pane");
+        const editor = findChild(nv, "notesEditor");
+        tryVerify(() => list.taskNoteCount > 0);
+        list.toggleTaskNotes();
+        tryVerify(() => !!list.taskCursor && !nv._noteShown);
+        compare(AppController.activeNoteId, id);
+        tc.win.openKnowledgeAt(owner, "note", id, 0);
+        tc.win.openKnowledgeAt(owner, "note", id, 2, {column: 5, anchor: "result"});
+        tryVerify(() => nv._noteShown && !list.taskScope && editor.activeFocus);
+        tryCompare(editor, "cursorPosition", text.lastIndexOf("result"));
+        compare(editor.text, text);
     }
 
     function test_saved_view_named_for_a_weekday_beats_a_partial_date() {

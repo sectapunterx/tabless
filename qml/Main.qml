@@ -317,13 +317,16 @@ ApplicationWindow {
     }
     // The destination is captured before a confirmation can move focus.
     // Never use an equal-looking id from a profile that refused to switch.
-    function routeProfile(id, after) {
+    function routeProfile(id, after, beforeSwitch) {
         const owner = id || AppController.activeProfileId;
         // NotesView parks unfinished forms per profile. Switching tasks or
         // profiles must never discard drafts belonging to another workspace.
         win.finishLayout(() => win._settleTaskEditor(() => {
-            if (owner !== AppController.activeProfileId && AppController.profileById(owner).id)
+            if (owner !== AppController.activeProfileId && AppController.profileById(owner).id) {
+                const cancel = beforeSwitch ? beforeSwitch() : null;
                 AppController.activeProfileId = owner;
+                if (owner !== AppController.activeProfileId && cancel) cancel();
+            }
             if (owner !== AppController.activeProfileId) {
                 win.notice(I18n.t("editor.err.refused"), "warning");
                 return;
@@ -1290,12 +1293,26 @@ ApplicationWindow {
         const owner = profileId || AppController.activeProfileId;
         const catalog = ["doc", "snippet", "contact"].includes(kind);
         if (!id || (!catalog && kind !== "note" && kind !== "docPage")) return;
+        const request = { profileId: owner, kind: kind, id: id, line: line >= 0 ? line : -1,
+            resume: !!(hit && hit.resume),
+            column: hit && hit.column >= 0 ? hit.column : -1, anchor: hit ? hit.anchor || "" : "",
+            offset: hit && hit.matchOffset >= 0 ? hit.matchOffset : -1, length: hit ? hit.matchLength || 0 : 0,
+            matchText: hit ? hit.matchText || "" : "" };
+        // Either setter can load the target synchronously, including a profile's
+        // last open note. Announce an explicit line after any discard prompts
+        // but before that load. NotesView applies the latest hit after layout.
+        const cancelJump = () => {
+            if (notesBridge.requestedHit === request) notesBridge.requestedHit = null;
+        };
+        const prepareJump = kind === "note" && request.line >= 0
+            ? () => { notesBridge.requestedHit = request; return cancelJump; } : null;
         win.routeProfile(owner, () => {
             const page = kind === "docPage";
             const model = page ? AppController.docPages : AppController.notes;
             const exists = catalog ? DocsCatalog.rows(AppController.docsState).some(r => r.catalogKey === id)
                                    : model.indexOfId(id) >= 0;
             if (owner !== AppController.activeProfileId || !exists) {
+                cancelJump();
                 win.notice(I18n.t("cmd.missingDocument"), "warning");
                 return;
             }
@@ -1310,16 +1327,13 @@ ApplicationWindow {
             // A task opened from Notes can link back into the same view.
             // No section change will dismiss its sheet in that case.
             if (win._taskOpen) win.taskDoc.close();
+            if (prepareJump && notesBridge.requestedHit !== request) prepareJump();
             if (page) AppController.activeDocPageId = id;
             else if (!catalog) AppController.activeNoteId = id;
             win.showOriginal(page || catalog ? "docs" : "notes");
             if (page) notesBridge.requestedPage = id;
-            notesBridge.requestedHit = { profileId: owner, kind: kind, id: id, line: line >= 0 ? line : -1,
-                resume: !!(hit && hit.resume),
-                column: hit && hit.column >= 0 ? hit.column : -1, anchor: hit ? hit.anchor || "" : "",
-                offset: hit && hit.matchOffset >= 0 ? hit.matchOffset : -1, length: hit ? hit.matchLength || 0 : 0,
-                matchText: hit ? hit.matchText || "" : "" };
-        });
+            if (!prepareJump) notesBridge.requestedHit = request;
+        }, prepareJump);
     }
 
     function openCapturedNote(profileId, noteId, line) {
