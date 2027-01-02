@@ -150,50 +150,14 @@ ApplicationWindow {
             win._ensureSyncLoaded(notesLoader);
         } else if (v === "settings") win._ensureSyncLoaded(settingsLoader);
     }
-    // Lightweight GPU-composited view entrance without offscreen FBO layers:
-    // Enter from the direction of the new section in the user's sidebar.
+    // The sidebar highlights the destination. Keep the active surface fully
+    // readable and its hit targets stationary from the first frame.
     component ViewLoader: Loader {
-        id: page
         anchors.fill: parent
-        property real slideY: 0
-        transform: Translate { y: page.slideY }
         enabled: visible
-        onVisibleChanged: if (visible) win.fadeInView(page)
     }
-    property ViewLoader _viewFadeTarget: null
     readonly property KanbanBoard _boardItem: boardLoader.item as KanbanBoard
     readonly property TaskListView _listItem: listLoader.item as TaskListView
-    property string _lastView: ""
-    ParallelAnimation {
-        id: viewFade
-        NumberAnimation { id: viewFadeOpacity; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
-        NumberAnimation { id: viewFadeSlide; property: "slideY"; to: 0; duration: Theme.durPop; easing.type: Theme.easeEnter }
-    }
-    function fadeInView(loader) {
-        if (!loader) return;
-        const view = loader === customPageLoader ? "" : AppController.currentView;
-        const direction = Motion.viewDirection(win._lastView, view, Workspace.sidebarSections);
-        win._lastView = view;
-        if (viewFade.running && win._viewFadeTarget && win._viewFadeTarget !== loader) {
-            viewFade.stop();
-            win._viewFadeTarget.opacity = 1;
-            win._viewFadeTarget.slideY = 0;
-        }
-        // The restored workspace is already the destination. Show it in
-        // the first frame instead of fading in from an empty surface.
-        if (Theme.reducedMotion || !splash || !splash.ready) {
-            viewFade.stop();
-            loader.opacity = 1;
-            loader.slideY = 0;
-            return;
-        }
-        win._viewFadeTarget = loader;
-        loader.opacity = 0;
-        loader.slideY = direction * Theme.spMd * Theme.motion;
-        viewFadeOpacity.target = loader;
-        viewFadeSlide.target = loader;
-        viewFade.restart();
-    }
 
     // One non-interactive return cue per window. It follows the original
     // item through layout changes and never scrolls or steals focus.

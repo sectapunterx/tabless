@@ -84,6 +84,24 @@ TestCase {
         }
     }
 
+    function test_destination_is_opaque_and_stationary_on_the_first_frame() {
+        createWindow(false);
+        tryVerify(() => !!tc.win._listItem && tc.win._listItem.visible);
+        verify(waitForRendering(tc.win._listItem, 5000));
+        for (const id of ["today", "board", "notes", "list", "today"]) {
+            AppController.currentView = id;
+            const item = tc.win.activeViewItem();
+            verify(!!item && item.visible, id);
+            for (let surface = item; surface; surface = surface.parent)
+                compare(surface.opacity, 1, id + " started behind a fade");
+            const page = item.parent;
+            const origin = page.mapToItem(page.parent, 0, 0);
+            compare(origin.y, page.y, id + " started at a translated position");
+            verify(waitForRendering(item, 5000), id);
+            compare(page.mapToItem(page.parent, 0, 0).y, origin.y, id + " shifted under the pointer");
+        }
+    }
+
     function test_launch_view_takes_precedence() {
         createWindow(false);
         tryVerify(() => !!tc.win._listItem && tc.win._listItem.visible);
