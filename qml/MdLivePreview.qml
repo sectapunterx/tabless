@@ -27,8 +27,7 @@ Item {
     // Optional enclosing Flickable: when given, decorations are windowed to
     // the visible viewport (+ overscan) rather than built for the whole note.
     property Flickable flickable: null
-    // A block editor positions its TextArea above the list, so its y
-    // already includes the scroll offset.
+    // A task can contain several editors inside the same scrolling document.
     property Item viewport: flickable
     property bool rich: true
     // Read-only text (the tracker's): all of it drawn, boxes not clickable.
@@ -63,6 +62,20 @@ Item {
     readonly property alias highlighter: hl
     // The control performs the native edit. Its syntax highlighter only
     // steps over line spacing or indent changes made between user edits.
+    function pasteLines(text: string, selectInserted: bool): bool {
+        if (!text || root.readOnly || root.editor.readOnly || root.editor.inputMethodComposing) return false;
+        // Keep the native single-line undo boundary. In a multiline paste,
+        // insert plain text with the paragraph's existing leading and margins.
+        // A clipboard fragment otherwise lays out all lines at the wrong height first.
+        if (!selectInserted && !text.includes("\n") && !text.includes("\r")) return false;
+        const start = root.editor.selectionStart;
+        root.controller.replaceRange(start, root.editor.selectionEnd, text);
+        if (selectInserted) root.editor.select(start, root.editor.cursorPosition);
+        return true;
+    }
+    function pastePlainLines(): bool {
+        return root.pasteLines(AppController.clipboardPlainText(), false);
+    }
     function textHistory(redo: bool): bool {
         if (root.readOnly || root.editor.readOnly || root.editor.inputMethodComposing) return false;
         if (redo) {
@@ -91,7 +104,15 @@ Item {
     readonly property int _band: 384
     readonly property int _overscan: 128
     readonly property bool _windowed: root.viewport !== null && root.viewport.height > 0
-    readonly property real _rawTop: root._windowed ? Math.max(0, (root.flickable ? root.flickable.contentY : 0) - root.editor.y) : 0
+    readonly property real _rawTop: {
+        if (!root._windowed) return 0;
+        // Track the whole path, including the content item's negative y.
+        // Expanding a checklist above the editor also changes the visible lines.
+        let top = 0;
+        for (let item = root.editor; item && item !== root.viewport; item = item.parent)
+            top += item.y;
+        return Math.max(0, -top);
+    }
     readonly property real _winTop: Math.max(0, Math.floor((root._rawTop - root._overscan) / root._band) * root._band)
     readonly property real _winHeight: root._windowed ? root.viewport.height + root._band + 2 * root._overscan : 0
     // contentsChange fires before Qt has laid out a paste. Hit-testing from

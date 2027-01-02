@@ -77,6 +77,7 @@ Item {
     // drawn and a scroll around it moves it (the task's one scroll,
     // dogfood 2026-10-23 Heavy sheet), the wheel passes through.
     property bool scrolls: true
+    property Item editorViewport: root
     // The picture viewer the drawn text opens (a thumbnail beside it).
     // Rich, it opens with the text's (or the ticket's) other pictures, a
     // ← / → away (owner, 2026-10-23: a thumbnail opened the one picture).
@@ -116,8 +117,13 @@ Item {
             if (root.editing) field.forceActiveFocus();
         }
     }
+    function pastePlainLines(): bool {
+        const lp = livePreviewLoader.item as MdLivePreview;
+        return !!lp && lp.pastePlainLines();
+    }
     function pasteBlock() {
-        if (!root.attachOnPaste || root.readOnly) return false;
+        if (root.readOnly || field.inputMethodComposing) return false;
+        if (!root.attachOnPaste) return root.pastePlainLines();
         if (AppController.clipboardHasAttachment()) {
             const urls = AppController.clipboardAttachmentUrls();
             if (urls.length > 0) {
@@ -137,7 +143,9 @@ Item {
             return true;
         }
         mdEditor.setSelection(field.selectionStart, field.selectionEnd);
-        return mdEditor.pasteLog(AppController.clipboardPlainText());
+        const text = AppController.clipboardPlainText();
+        const lp = livePreviewLoader.item as MdLivePreview;
+        return mdEditor.pasteLog(text) || (!!lp && lp.pasteLines(text, false));
     }
     // Inline links under the last block, inside the same scroll.
     property Component tail: null
@@ -1368,7 +1376,7 @@ Item {
                 editor: field
                 controller: mdEditor
                 documentKey: JSON.stringify([AppController.activeProfileId, root.imageTaskId, root._loadVersion])
-                viewport: root
+                viewport: root.editorViewport
                 readOnly: root.readOnly
                 imageTaskId: root.imageTaskId
                 imageOrder: root.imageOrder

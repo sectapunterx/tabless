@@ -3339,6 +3339,7 @@ FocusScope {
                                         sourceComponent: MdBlockEditor {
                                             objectName: "task-doc-desc-editor-body"
                                             scrolls: false
+                                            editorViewport: docScroll
                                             noteType: true
                                             headingRules: false
                                             wholeDocument: true
@@ -4636,10 +4637,11 @@ FocusScope {
 
     component DescriptionViewport: Item {
         readonly property alias reader: markdown
-        clip: true
+        clip: root._descFolded
         MdBlockEditor {
             id: markdown
             objectName: "task-doc-tracker-body"
+            editorViewport: root._descFolded ? parent : docScroll
             anchors.left: parent.left
             anchors.right: parent.right
             height: markdown.contentHeight
@@ -4678,7 +4680,9 @@ FocusScope {
         id: textArea
         loading: root._loading
         scrolls: false
-        clip: true
+        // docScroll already clips this column. Clipping again at full text
+        // height would make Qt build glyphs for every offscreen paragraph.
+        editorViewport: docScroll
         tailRoom: false
         ghostCaret: docFocus.activeFocus && textArea === root._currentText && textArea.source.length > 0
         wholeDocument: true

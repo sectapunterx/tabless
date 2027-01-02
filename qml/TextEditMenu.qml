@@ -122,6 +122,11 @@ AppMenu {
     }
     readonly property bool _secret: !!menu.editor && menu.editor.echoMode !== undefined && menu.editor.echoMode !== TextInput.Normal
 
+    function pastePlain() {
+        if (menu.markdown && typeof menu.markdown.pastePlainLines === "function" && menu.markdown.pastePlainLines()) return;
+        menu.editor.paste();
+    }
+
     function editHistory(redo: bool) {
         if (menu.markdown && typeof menu.markdown.textHistory === "function" && menu.markdown.textHistory(redo)) return;
         if (redo) menu.editor.redo();

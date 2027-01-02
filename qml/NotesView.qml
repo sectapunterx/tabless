@@ -374,7 +374,7 @@ Item {
             editor.select(root._pastedPictureOver.from, root._pastedPictureOver.to);
         }
         root._pastedPictureText = "";
-        editor.paste();
+        if (!livePreview.pastePlainLines()) editor.paste();
     }
     // Ctrl+V with a table on the clipboard - a page's <table>, a
     // spreadsheet's rows, a spec page's glued cells - pastes it as a pipe
@@ -387,23 +387,12 @@ Item {
         const paste = AppController.clipboardNotePaste();
         if (!paste.text && !paste.table) return false;
         if (Diagnostics.recording) AppController.perfMarkShown("paste", editor);
-        const start = editor.selectionStart, end = editor.selectionEnd;
-        mdEditor.setSelection(start, end);
+        mdEditor.setSelection(editor.selectionStart, editor.selectionEnd);
         if (mdEditor.pasteLog(paste.text, livePreview.wideRight)) return true;
         const table = !!paste.table && !mdEditor.insideFence();
-        // Qt's native paste keeps a single-line insertion separate from
-        // the next typed word in Undo. A bare insertText can merge them.
-        if (!table && !paste.text.includes("\n") && !paste.text.includes("\r")) return false;
-        if (paste.text) {
-            // Replace the selection literally, including a URL. Use the actual
-            // inserted length because Qt folds a CRLF into one document position.
-            const tail = editor.length - end;
-            mdEditor.replaceRange(start, end, paste.text);
-            if (table) editor.select(start, editor.length - tail);
-            else editor.cursorPosition = editor.length - tail;
-        }
+        const inserted = livePreview.pasteLines(paste.text, table);
         if (table) root.insertTableMarkdown(paste.table);
-        return table || !!paste.text;
+        return table || inserted;
     }
     function insertTableMarkdown(md: string) {
         const s = editor.selectionStart, e = editor.selectionEnd;

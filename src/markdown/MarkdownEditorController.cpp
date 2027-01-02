@@ -357,7 +357,8 @@ void MarkdownEditorController::replaceRange(int start, int end, const QString& t
   cursor.setPosition(hi, QTextCursor::KeepAnchor);
   cursor.insertText(text);
   cursor.endEditBlock();
-  apply(Selection::at(lo + static_cast<int>(text.size())));
+  // A CRLF occupies a single position in the resulting document.
+  apply(Selection::at(cursor.position()));
 }
 
 bool MarkdownEditorController::deleteAcrossLines(bool forward) {
