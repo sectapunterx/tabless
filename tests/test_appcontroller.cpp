@@ -1429,7 +1429,7 @@ TEST_F(AppControllerTest, StepUiScaleWritesTheAppearanceSetting) {
 
 #ifdef Q_OS_LINUX
 TEST_F(AppControllerTest, SystemScaleDoesNotWaitForDesktopSettings) {
-  QTemporaryDir bin;
+  const QTemporaryDir bin;
   ASSERT_TRUE(bin.isValid());
   QFile helper(bin.filePath(QStringLiteral("gsettings")));
   ASSERT_TRUE(helper.open(QIODevice::WriteOnly));
