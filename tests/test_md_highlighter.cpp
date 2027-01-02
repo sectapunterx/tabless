@@ -139,7 +139,7 @@ TEST(MdHighlighter, OptionalGlyphSubstitutionIsDisabledOnlyInsideLogs) {
     return (h.formatAt(line, column).fontStyleStrategy() & QFont::PreferNoShaping) != 0;
   };
   EXPECT_FALSE(literal(0, 5));
-  for(int column : {0, 9, 14, 17, 32}) {
+  for(const int column : {0, 9, 14, 17, 32}) {
     EXPECT_TRUE(literal(2, column)) << column;
   }
   EXPECT_TRUE(literal(3, 10));

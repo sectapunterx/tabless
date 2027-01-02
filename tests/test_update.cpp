@@ -828,10 +828,14 @@ TEST(UpdateBundleSwap, FailedCopyRestoresTheOriginalWithoutPublishingItsName) {
   const auto staging = root / "staging";
   const fs::path name("PRIVATE.dll");
   writeFile(staging / name, "replacement");
-  std::string error;
-  const bool installed = heap::updater::swapBundle(staging, target, error);
-  EXPECT_FALSE(installed);
-  EXPECT_EQ(error, heap::updater::notice::targetMissing);
+  const auto failure = [&](const heap::updater::SwapOperations& ops = {}) {
+    std::string reason;
+    if(heap::updater::swapBundle(staging, target, reason, ops)) {
+      ADD_FAILURE() << "A rejected bundle must not be installed";
+    }
+    return reason;
+  };
+  EXPECT_EQ(failure(), heap::updater::notice::targetMissing);
   writeFile(target / name, "original");
 
   const auto failCopy = [](const fs::path&, const fs::path& to, std::error_code& ec) {
@@ -839,23 +843,21 @@ TEST(UpdateBundleSwap, FailedCopyRestoresTheOriginalWithoutPublishingItsName) {
     ec = std::make_error_code(std::errc::no_space_on_device);
   };
   const heap::updater::SwapOperations noSpace{.copy = failCopy};
-  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error, noSpace));
-  EXPECT_EQ(error, heap::updater::notice::copyFailed);
+  EXPECT_EQ(failure(noSpace), heap::updater::notice::copyFailed);
   EXPECT_EQ(readFile(target / name), "original");
   EXPECT_FALSE(fs::exists(target / ".heap-update-old"));
 
   const heap::updater::SwapOperations noRestore{.copy = failCopy, .restore = [](const fs::path&, const fs::path&, std::error_code& ec) {
                                                   ec = std::make_error_code(std::errc::permission_denied);
                                                 }};
-  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error, noRestore));
+  const std::string error = failure(noRestore);
   const auto backup = target / ".heap-update-old" / name;
   EXPECT_EQ(readFile(backup), "original");
   EXPECT_EQ(error.find("PRIVATE"), std::string::npos);
   EXPECT_NE(error.find(".heap-update-old"), std::string::npos);
 
   // A later successful copy must not overwrite the only working version.
-  EXPECT_FALSE(heap::updater::swapBundle(staging, target, error));
-  EXPECT_EQ(error, heap::updater::notice::restoreFailed);
+  EXPECT_EQ(failure(), heap::updater::notice::restoreFailed);
   EXPECT_EQ(readFile(backup), "original");
   EXPECT_FALSE(fs::exists(target / name));
 }

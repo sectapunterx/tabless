@@ -9,7 +9,7 @@ namespace {
 using heap::platform::preferRasterScene;
 
 TEST(QuickRenderer, OnlySuggestsRasterForALocalLinuxDesktopWithoutAGraphicsDevice) {
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const QDir devices(tmp.path());
   QProcessEnvironment env;
@@ -31,7 +31,7 @@ TEST(QuickRenderer, OnlySuggestsRasterForALocalLinuxDesktopWithoutAGraphicsDevic
 }
 
 TEST(QuickRenderer, ExplicitQtAndDriverSettingsAlwaysWin) {
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const QDir devices(tmp.path());
   for(const char* name : {"QT_QUICK_BACKEND",
